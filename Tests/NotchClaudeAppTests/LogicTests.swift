@@ -18,6 +18,51 @@ final class UsageLogicTests: XCTestCase {
     }
 }
 
+// `claude -p "/usage"` 的原样输出（2.1.306）。
+final class UsageCommandTests: XCTestCase {
+    private let sample = """
+    You are currently using your subscription to power your Claude Code usage
+
+    Current session: 60% used · resets Oct 22 at 4:29am (Asia/Singapore)
+    Current week (all models): 11% used · resets Oct 27 at 4:59pm (Asia/Singapore)
+
+    What's contributing to your limits usage?
+    Last 24h · 227 requests · 5 sessions
+      87%  Start fresh when you switch tasks · run /clear
+    """
+
+    private func date(_ text: String, _ zone: String) -> Date {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: zone)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.date(from: text)!
+    }
+
+    func testParsesUsageOutput() throws {
+        let now = date("2026-10-22 01:11", "Asia/Singapore")
+        let reading = try XCTUnwrap(UsageCommand.parse(sample, now: now))
+        XCTAssertEqual(reading.fiveHour?.usedPercent, 60)
+        XCTAssertEqual(reading.fiveHour?.resetsAt, date("2026-10-22 04:29", "Asia/Singapore"))
+        XCTAssertEqual(reading.sevenDay?.usedPercent, 11)
+        XCTAssertEqual(reading.sevenDay?.resetsAt, date("2026-10-27 16:59", "Asia/Singapore"))
+    }
+
+    func testResetDateRollsOver() {
+        let now = date("2026-12-30 10:00", "UTC")
+        XCTAssertEqual(UsageCommand.resetDate("Jan 2 at 9am (UTC)", now: now), date("2027-01-02 09:00", "UTC"))
+        XCTAssertEqual(UsageCommand.resetDate("3:15pm (UTC)", now: now), date("2026-12-30 15:15", "UTC"))
+        XCTAssertEqual(UsageCommand.resetDate("8am (UTC)", now: now), date("2026-12-31 08:00", "UTC"))
+    }
+
+    func testRejectsOtherOutput() {
+        XCTAssertNil(UsageCommand.parse("Total cost:            $0.0000\nUsage: 0 input, 0 output"))
+        let noReset = UsageCommand.parse("Current session: 0% used")
+        XCTAssertEqual(noReset?.fiveHour?.usedPercent, 0)
+        XCTAssertNil(noReset?.fiveHour?.resetsAt)
+    }
+}
+
 final class StatusLogicTests: XCTestCase {
     func testPriorityOrder() {
         let ordered: [ClaudeStatus] = [.allow, .question, .error, .running, .compacting, .thinking, .waiting, .idle, .disconnected]

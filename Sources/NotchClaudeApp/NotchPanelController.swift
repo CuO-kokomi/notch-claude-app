@@ -41,7 +41,7 @@ final class NotchPanelController: NSObject {
     override init() {
         super.init()
         let widgetCount = UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.count ?? 4
-        expandedWidth = Self.calculateWidth(for: widgetCount)
+        expandedWidth = Self.calculateWidth(for: widgetCount, screenWidth: screenForPanel().frame.width)
         rootView = NotchPanelView(
             onExpandedChanged: { [weak self] isExpanded in
                 self?.resize(expanded: isExpanded)
@@ -479,7 +479,7 @@ final class NotchPanelController: NSObject {
         } else {
             units = widgetCount ?? UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.count ?? 4
         }
-        let targetWidth = Self.calculateWidth(for: units)
+        let targetWidth = Self.calculateWidth(for: units, screenWidth: screenForPanel().frame.width)
         guard targetWidth != expandedWidth else { return }
         expandedWidth = targetWidth
         applyExpandedWidth()
@@ -523,8 +523,10 @@ final class NotchPanelController: NSObject {
         panel.setFrame(frame, display: true, animate: isExpanded)
     }
 
-    private static func calculateWidth(for widgetCount: Int) -> CGFloat {
-        let count = CGFloat(max(2, min(6, widgetCount)))
-        return count * widgetUnitWidth + horizontalPadding
+    // 最多 8 格（1400pt）；屏幕放不下时按屏宽收窄，卡片随之等比变窄。
+    private static func calculateWidth(for widgetCount: Int, screenWidth: CGFloat) -> CGFloat {
+        let count = CGFloat(max(2, min(WidgetConfigurationManager.maxWidgets, widgetCount)))
+        let fitted = screenWidth - overshootMarginH * 2 - 16
+        return min(count * widgetUnitWidth + horizontalPadding, fitted)
     }
 }

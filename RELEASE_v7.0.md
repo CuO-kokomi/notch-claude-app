@@ -13,6 +13,8 @@ v6.0 让刘海成了会话入口，v7.0 让它更「知情」：额度还剩多�
 
 数据来自 statusline 桥：Claude Code 刷新状态栏时会把上下文与额度经 stdin 交给 `statusLine` 命令，但这个位置只有一个（多半已被 claude-hud 之类占着）。v7 装一个透明的桥——先存一份输入，再把同一份输入原样交给你原来的命令，原 statusline 的显示逐字节不变。右键「用量额度」可关，关掉即还原原配置；被别的工具覆盖了，下次启动会自动重新接上。
 
+statusline 只在终端里的交互式 Claude Code 刷新，只用 Claude 桌面版时没有这份数据。所以读数超过 5 分钟没更新时，组件会在后台跑一次 `claude -p "/usage"`：由官方客户端自己查额度（和你敲 `/usage` 一样，0 token、不调模型，不读也不碰登录凭据），每 5 分钟至多一次，只在「用量」组件放在面板上时才跑。终端里的 statusline 一刷新，就以那份实时数据为准。
+
 ### 翻译卡片
 - **Apple 系统翻译秒出**：离线、免费、不上传（macOS 26+；首次需下载语言包，面板里一键下载）
 - **一键精翻**：本机 `claude -p`（走 Claude 订阅额度，Haiku 约 5 秒 / Sonnet 更地道；关 hook、不留会话记录），或任意 OpenAI 兼容接口——DeepSeek、智谱 GLM（glm-4-flash 免费）、硅基流动、Kimi、Ollama 本地、自建反代，流式输出，Key 存钥匙串
@@ -51,6 +53,7 @@ Claude 调用 AskUserQuestion 时，展开面板直接变成题目 + 选项卡�
 入口从 SwiftUI `App`（只有一个空的 Settings 场景）改为纯 AppKit，再次打开 App 时什么都不弹。
 
 ### 其它
+- **组件上限 6 → 8**：v7 组件变多，展开态最多可放 8 个（满 8 个约 1400pt 宽；屏幕放不下时按屏宽收窄）。
 - **Claude 精翻报 403 Request not allowed**：从 GUI 启动的 claude 拿不到 shell 里配的代理，国内直连被拒。现在拉起前补上登录 shell 的代理 / `ANTHROPIC_*` / `CLAUDE_*` 变量，取不到用系统代理兜底。
 - **中文输入法在翻译框里按回车上屏英文变空行**：SwiftUI TextEditor 刷新时会冲掉输入法正在组的字，换成组字期间不回写的原生输入框。
 - **授权每次构建后失效**：`build.sh` 检测到钥匙串里有自签名代码签名证书（「NotchClaude Dev」/「NotchClaudeDev」或 `NOTCH_SIGN_ID`）就用它签名，辅助功能 / 屏幕录制 / 自动化授权跨构建保留；没有证书时退回 ad-hoc 并提示。
@@ -70,6 +73,6 @@ Claude 调用 AskUserQuestion 时，展开面板直接变成题目 + 选项卡�
 
 ## 已知边界
 
-- 用量额度来自交互式终端里的 Claude Code（statusline 只在那里刷新），并且需要订阅账号；用 API Key 的会话通常没有额度数据。
+- 用量额度需要订阅账号，用 API Key 时没有额度数据。`/usage` 兜底解析的是给人看的英文输出，Claude Code 改了措辞就会读不到（卡片显示「读不到用量」，不会显示错数），读数最多晚 5 分钟。
 - 跳回终端精确到标签页只支持 Terminal / Otty / iTerm2；tmux 里的会话找不到宿主终端时会把常用终端切到前台。
 - ⌥D / ⌥S / ⌥A 被注册为全局快捷键后，这三个组合在其它 App 里打不出 ∂ / ß / å，不需要可在翻译设置里关掉。

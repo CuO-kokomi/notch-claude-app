@@ -9,11 +9,11 @@
 | ![收起](record/1.png) | ![展开](record/v6-colors.png) |
 
 - **收起态**：贴合屏幕顶部 notch，显示 Claude Code 实时状态 + 计时器进度
-- **展开态**：鼠标悬停展开，显示用户自选的 2-6 个组件，支持拖拽排序，每个组件有自己的语义色
+- **展开态**：鼠标悬停展开，显示用户自选的 2-8 个组件，支持拖拽排序，每个组件有自己的语义色
 
 ## v7.0 新特性
 
-- **用量额度**：新增「用量」组件，5 小时 / 7 天额度两个环 + 重置倒计时，5 小时额度用到 90% 发一次提醒；Claude 卡片标题的上下文百分比改用 Claude Code 官方实时数据（不再靠 200k / 1M 猜）。数据来自 statusline 桥——透明接管 `statusLine`，先存一份输入再原样交给你原来的命令（如 claude-hud），显示逐字节不变；右键「用量额度」关掉即还原
+- **用量额度**：新增「用量」组件，5 小时 / 7 天额度两个环 + 重置倒计时，5 小时额度用到 90% 发一次提醒；Claude 卡片标题的上下文百分比改用 Claude Code 官方实时数据（不再靠 200k / 1M 猜）。数据来自 statusline 桥——透明接管 `statusLine`，先存一份输入再原样交给你原来的命令（如 claude-hud），显示逐字节不变；右键「用量额度」关掉即还原。只用桌面版、或终端会话都关了时（读数超过 5 分钟没更新），后台跑一次 `claude -p "/usage"` 兜底——官方客户端自己查额度，0 token、不调模型，每 5 分钟至多一次
 - **翻译卡片**：Apple 系统翻译离线秒出 + 一键精翻（本机 `claude -p` 走订阅额度，或任意 OpenAI 兼容接口：DeepSeek / 智谱 GLM / 硅基流动 / Kimi / Ollama / 自建反代，流式输出）。四种入口：**⌥D 划词**、**⌥S 截图 OCR**、**⌥A 输入**、**复制即译**（只用本地系统翻译，剪贴板不外发）；目标语言可切换并记住，原文已是目标语言时自动反向；单词查系统词典、朗读、点击复制、最近 30 条历史
 - **刘海里答选择题**：Claude 调用 AskUserQuestion 时，展开面板直接变成题目 + 选项卡片，支持多题逐题作答、多选确认，答案经 hook 回传；想补充说明点「去终端回答」，自动切到那个终端
 - **一键跳回终端**：点 Claude 卡片里的会话、或点系统通知，直接切到那个会话所在的终端标签页（Terminal / Otty / iTerm2 按 tty 精确到标签，其它终端与 Claude 桌面版切到 App）
@@ -180,7 +180,7 @@ NOTCH_SNAPSHOT_DIR=/tmp/notch-shots swift test --filter SnapshotTests
 - `NSPanel` borderless / nonactivating
 - Claude Code hooks → 每会话本地 JSON → Swift 轮询聚合
 - Network.framework 本地 HTTP 服务承接 PermissionRequest 双向 hook（挂起连接等用户决定；AskUserQuestion 经 updatedInput.answers 回传答案）
-- statusline 透明桥接（保留原命令输出）读取官方上下文百分比与 5h / 7d 额度
+- statusline 透明桥接（保留原命令输出）读取官方上下文百分比与 5h / 7d 额度；无 statusline 数据时解析 `claude -p "/usage"` 兜底
 - Translation.framework（离线系统翻译）、Vision（截图 OCR）、DictionaryServices（词典）、AVSpeechSynthesizer（朗读）、Carbon 全局快捷键、AX API 读选区
 - sysctl 由 PID 查 tty / 父进程链，AppleScript 按 tty 选中终端标签页
 - Transcript JSONL 尾部解析：最后回复摘要 / API 错误识别 / 上下文用量

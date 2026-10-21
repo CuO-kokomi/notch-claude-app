@@ -40,6 +40,11 @@ final class UsageProvider: ObservableObject {
     @Published private(set) var sevenDay: RateWindow?
     @Published private(set) var rateUpdatedAt: Date?
     @Published private(set) var contexts: [String: LiveContext] = [:]
+    @Published private(set) var fallbackStatus: FallbackStatus = .idle
+
+    enum FallbackStatus: Equatable {
+        case idle, loading, failed(String)
+    }
 
     nonisolated static let bridgeEnabledKey = "usageBridgeEnabled"
     nonisolated static let dir = FileManager.default.homeDirectoryForCurrentUser
@@ -52,6 +57,14 @@ final class UsageProvider: ObservableObject {
 
     private var timer: Timer?
     private let directory: URL
+
+    // statusline 读数超过 5 分钟没更新（只用桌面版、或终端会话都关了）时，后台跑一次
+    // `claude -p "/usage"` 兜底：官方客户端自己查额度，0 token、不调模型，约 9 秒。
+    private var statusline = Snapshot()
+    private var cliReading: UsageCommand.Reading?
+    private var cliLastAttempt: Date?
+    private var cliRunning = false
+    private static let fallbackInterval: TimeInterval = 300
 
     init(directory: URL = UsageProvider.dir) {
         self.directory = directory
@@ -79,15 +92,59 @@ final class UsageProvider: ObservableObject {
     }
 
     private func apply(_ snapshot: Snapshot) {
+        statusline = snapshot
+        publishRates()
         if contexts != snapshot.contexts { contexts = snapshot.contexts }
-        if fiveHour != snapshot.fiveHour { fiveHour = snapshot.fiveHour }
-        if sevenDay != snapshot.sevenDay { sevenDay = snapshot.sevenDay }
-        if rateUpdatedAt != snapshot.rateUpdatedAt { rateUpdatedAt = snapshot.rateUpdatedAt }
+        runFallbackIfStale()
+    }
+
+    // 两个来源取较新的一份。
+    private func publishRates() {
+        var five = statusline.fiveHour
+        var seven = statusline.sevenDay
+        var updated = statusline.rateUpdatedAt
+        if let cli = cliReading, cli.fetchedAt > (updated ?? .distantPast) {
+            five = cli.fiveHour
+            seven = cli.sevenDay
+            updated = cli.fetchedAt
+        }
+        if fiveHour != five { fiveHour = five }
+        if sevenDay != seven { sevenDay = seven }
+        if rateUpdatedAt != updated { rateUpdatedAt = updated }
 
         if let window = fiveHour, window.percent() >= Self.warnThreshold,
            notifiedResetAt != window.resetsAt {
             notifiedResetAt = window.resetsAt
             onFiveHourThreshold?(Int(window.percent().rounded()))
+        }
+    }
+
+    private var isWidgetActive: Bool {
+        UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.contains("usage") ?? false
+    }
+
+    private func runFallbackIfStale() {
+        guard isWidgetActive, !cliRunning else { return }
+        let now = Date()
+        if let updated = rateUpdatedAt, now.timeIntervalSince(updated) < Self.fallbackInterval { return }
+        if let last = cliLastAttempt, now.timeIntervalSince(last) < Self.fallbackInterval { return }
+        cliRunning = true
+        cliLastAttempt = now
+        if rateUpdatedAt == nil { fallbackStatus = .loading }
+        Task.detached(priority: .utility) {
+            let result = UsageCommand.fetch()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.cliRunning = false
+                switch result {
+                case .success(let reading):
+                    self.cliReading = reading
+                    self.fallbackStatus = .idle
+                    self.publishRates()
+                case .failure(let error):
+                    self.fallbackStatus = .failed(error.message)
+                }
+            }
         }
     }
 
@@ -168,6 +225,127 @@ final class UsageProvider: ObservableObject {
         }
         if let s = value as? String {
             return ISO8601DateFormatter().date(from: s)
+        }
+        return nil
+    }
+}
+
+// 跑官方客户端的 `/usage` 并解析给人看的文字（没有结构化输出）。措辞变了就解析失败，
+// 卡片退回「等待刷新」，不会显示错数。
+enum UsageCommand {
+    struct Reading: Equatable {
+        var fiveHour: RateWindow?
+        var sevenDay: RateWindow?
+        var fetchedAt: Date
+    }
+
+    struct Failure: Error {
+        let message: String
+    }
+
+    static let workDir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude-code-notch/usage")
+
+    static func fetch() -> Result<Reading, Failure> {
+        guard let executable = ClaudeCLITranslator.executable else {
+            return .failure(Failure(message: "没找到 claude 命令"))
+        }
+        try? FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.currentDirectoryURL = workDir
+        // 关 hook（否则刘海里会多出一个会话）、不落会话记录、不加载 MCP 和用户设置（启动快）。
+        process.arguments = [
+            "-p", "/usage", "--no-session-persistence", "--strict-mcp-config",
+            "--setting-sources", "project", "--settings", #"{"disableAllHooks":true}"#,
+        ]
+        var env = ShellEnvironment.forCLI
+        // 实测缺 USER 时 claude 认不出订阅登录，/usage 会退化成费用统计。
+        if env["USER"] == nil { env["USER"] = NSUserName() }
+        process.environment = env
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = Pipe()
+        process.standardInput = FileHandle.nullDevice
+
+        guard (try? process.run()) != nil else { return .failure(Failure(message: "claude 启动失败")) }
+        let killer = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: killer)
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        killer.cancel()
+
+        let text = String(data: data, encoding: .utf8) ?? ""
+        if let reading = parse(text) { return .success(reading) }
+        let firstLine = text.split(separator: "\n").first.map(String.init) ?? "没有输出"
+        return .failure(Failure(message: String(firstLine.prefix(40))))
+    }
+
+    // 形如：
+    //   Current session: 60% used · resets Oct 22 at 4:29am (Asia/Singapore)
+    //   Current week (all models): 11% used · resets Oct 27 at 4:59pm (Asia/Singapore)
+    static func parse(_ text: String, now: Date = Date()) -> Reading? {
+        var five: RateWindow?
+        var seven: RateWindow?
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Current session") {
+                five = window(line, now: now)
+            } else if line.hasPrefix("Current week (all models)") || line.hasPrefix("Current week:") {
+                seven = window(line, now: now)
+            }
+        }
+        guard five != nil || seven != nil else { return nil }
+        return Reading(fiveHour: five, sevenDay: seven, fetchedAt: now)
+    }
+
+    private static func window(_ line: String, now: Date) -> RateWindow? {
+        guard let match = line.range(of: #"(\d+(\.\d+)?)%\s*used"#, options: .regularExpression),
+              let percent = Double(line[match].prefix { $0.isNumber || $0 == "." }) else { return nil }
+        var resetsAt: Date?
+        if let resets = line.range(of: "resets ") {
+            resetsAt = resetDate(String(line[resets.upperBound...]), now: now)
+        }
+        return RateWindow(usedPercent: min(100, max(0, percent)), resetsAt: resetsAt)
+    }
+
+    // 「Oct 22 at 4:29am (Asia/Singapore)」/「4:29am」：不带年份，取离现在最近的将来。
+    static func resetDate(_ raw: String, now: Date) -> Date? {
+        var text = raw.trimmingCharacters(in: .whitespaces)
+        var timeZone = TimeZone.current
+        if let open = text.lastIndex(of: "("), let close = text.lastIndex(of: ")"), open < close {
+            let id = String(text[text.index(after: open)..<close])
+            timeZone = TimeZone(identifier: id) ?? TimeZone(abbreviation: id) ?? timeZone
+            text = text[..<open].trimmingCharacters(in: .whitespaces)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.amSymbol = "am"
+        formatter.pmSymbol = "pm"
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+
+        for (format, hasDate) in [("MMM d 'at' h:mma", true), ("MMM d 'at' ha", true),
+                                  ("MMM d, h:mma", true), ("MMM d", true),
+                                  ("h:mma", false), ("ha", false)] {
+            formatter.dateFormat = format
+            guard let parsed = formatter.date(from: text) else { continue }
+            let parts = calendar.dateComponents([.month, .day, .hour, .minute], from: parsed)
+            var target = calendar.dateComponents([.year, .month, .day], from: now)
+            if hasDate {
+                target.month = parts.month
+                target.day = parts.day
+            }
+            target.hour = parts.hour
+            target.minute = parts.minute
+            guard var date = calendar.date(from: target) else { continue }
+            // 已经过去了：只有时间的往后推一天，带日期的（12 月看 1 月）往后推一年。
+            if date < now.addingTimeInterval(-3600) {
+                date = calendar.date(byAdding: hasDate ? .year : .day, value: 1, to: date) ?? date
+            }
+            return date
         }
         return nil
     }

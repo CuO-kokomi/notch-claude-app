@@ -7,7 +7,7 @@ final class WidgetConfigurationManager: ObservableObject {
     }
 
     static let minWidgets = 2
-    static let maxWidgets = 6
+    nonisolated static let maxWidgets = 8
 
     private let key = "activeWidgetIDs"
     private let defaultIDs = ["claude_status", "calendar", "timer", "system_stats"]
