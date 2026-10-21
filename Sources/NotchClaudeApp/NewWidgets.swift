@@ -492,6 +492,17 @@ struct QuickLaunchWidget: View {
 extension Notification.Name {
     // 小组件「管理全部」→ 面板切换到会话管理模式。
     static let notchOpenSessionManager = Notification.Name("notchOpenSessionManager")
+    // 点击已把用户带去别处（resume / 跳回终端）→ 面板收起并退出会话管理模式。
+    static let notchCollapseRequested = Notification.Name("notchCollapseRequested")
+}
+
+enum NotchPanelActions {
+    // 留一眼「已打开」反馈再收起。
+    static func requestCollapse(after delay: TimeInterval = 0.45) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            NotificationCenter.default.post(name: .notchCollapseRequested, object: nil)
+        }
+    }
 }
 
 struct SessionHistoryWidget: View {
@@ -550,6 +561,7 @@ struct SessionHistoryWidget: View {
         return Button(action: {
             guard history.resume(session, skipPermissions: skipPermissions) else { return }
             resumedID = session.id
+            NotchPanelActions.requestCollapse()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                 if resumedID == session.id { resumedID = nil }
             }

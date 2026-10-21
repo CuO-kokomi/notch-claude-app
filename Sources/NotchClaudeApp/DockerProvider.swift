@@ -23,18 +23,26 @@ final class DockerProvider: ObservableObject {
         }
     }
 
+    private var isRefreshing = false
+
+    // docker CLI 在守护进程没开时会卡好几秒：放后台跑，主线程只接结果。
     private func refresh() {
-        let output = run("/usr/local/bin/docker", args: ["ps", "-a", "--format", "{{.ID}}|{{.Names}}|{{.Status}}|{{.State}}"])
-        if output.isEmpty {
-            let altOutput = run("/opt/homebrew/bin/docker", args: ["ps", "-a", "--format", "{{.ID}}|{{.Names}}|{{.Status}}|{{.State}}"])
-            if altOutput.isEmpty {
-                isDockerRunning = false
-                containers = []
-                return
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        DispatchQueue.global(qos: .utility).async {
+            let args = ["ps", "-a", "--format", "{{.ID}}|{{.Names}}|{{.Status}}|{{.State}}"]
+            var output = Self.run("/usr/local/bin/docker", args: args)
+            if output.isEmpty { output = Self.run("/opt/homebrew/bin/docker", args: args) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRefreshing = false
+                if output.isEmpty {
+                    self.isDockerRunning = false
+                    self.containers = []
+                } else {
+                    self.parseOutput(output)
+                }
             }
-            parseOutput(altOutput)
-        } else {
-            parseOutput(output)
         }
     }
 
@@ -53,7 +61,7 @@ final class DockerProvider: ObservableObject {
         }
     }
 
-    private func run(_ command: String, args: [String]) -> String {
+    private nonisolated static func run(_ command: String, args: [String]) -> String {
         guard FileManager.default.fileExists(atPath: command) else { return "" }
         let process = Process()
         let pipe = Pipe()

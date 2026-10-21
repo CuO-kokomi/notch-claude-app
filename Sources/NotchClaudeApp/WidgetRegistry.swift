@@ -6,7 +6,13 @@ enum WidgetRegistry {
             id: "claude_status",
             displayName: "Claude 状态",
             iconName: "brain.head.profile",
-            viewBuilder: { env, align in AnyView(ClaudeStatusWidget(claude: env.claudeStatus, permissions: env.permissions, titleAlignment: align)) }
+            viewBuilder: { env, align in AnyView(ClaudeStatusWidget(claude: env.claudeStatus, permissions: env.permissions, usage: env.usage, titleAlignment: align, onFocusSession: { env.focusSession($0) })) }
+        ),
+        WidgetDescriptor(
+            id: "usage",
+            displayName: "用量",
+            iconName: "gauge.with.dots.needle.33percent",
+            viewBuilder: { env, align in AnyView(UsageWidget(usage: env.usage, claude: env.claudeStatus, titleAlignment: align)) }
         ),
         WidgetDescriptor(
             id: "calendar",
@@ -85,6 +91,12 @@ enum WidgetRegistry {
             displayName: "会话",
             iconName: "clock.arrow.circlepath",
             viewBuilder: { env, align in AnyView(SessionHistoryWidget(history: env.sessionHistory, titleAlignment: align)) }
+        ),
+        WidgetDescriptor(
+            id: "translate",
+            displayName: "翻译",
+            iconName: "character.bubble.fill",
+            viewBuilder: { env, align in AnyView(TranslationWidget(provider: env.translator, titleAlignment: align)) }
         ),
         WidgetDescriptor(
             id: "quick_launch",

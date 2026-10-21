@@ -11,6 +11,23 @@
 - **收起态**：贴合屏幕顶部 notch，显示 Claude Code 实时状态 + 计时器进度
 - **展开态**：鼠标悬停展开，显示用户自选的 2-6 个组件，支持拖拽排序，每个组件有自己的语义色
 
+## v7.0 新特性
+
+- **用量额度**：新增「用量」组件，5 小时 / 7 天额度两个环 + 重置倒计时，5 小时额度用到 90% 发一次提醒；Claude 卡片标题的上下文百分比改用 Claude Code 官方实时数据（不再靠 200k / 1M 猜）。数据来自 statusline 桥——透明接管 `statusLine`，先存一份输入再原样交给你原来的命令（如 claude-hud），显示逐字节不变；右键「用量额度」关掉即还原
+- **翻译卡片**：Apple 系统翻译离线秒出 + 一键精翻（本机 `claude -p` 走订阅额度，或任意 OpenAI 兼容接口：DeepSeek / 智谱 GLM / 硅基流动 / Kimi / Ollama / 自建反代，流式输出）。四种入口：**⌥D 划词**、**⌥S 截图 OCR**、**⌥A 输入**、**复制即译**（只用本地系统翻译，剪贴板不外发）；目标语言可切换并记住，原文已是目标语言时自动反向；单词查系统词典、朗读、点击复制、最近 30 条历史
+- **刘海里答选择题**：Claude 调用 AskUserQuestion 时，展开面板直接变成题目 + 选项卡片，支持多题逐题作答、多选确认，答案经 hook 回传；想补充说明点「去终端回答」，自动切到那个终端
+- **一键跳回终端**：点 Claude 卡片里的会话、或点系统通知，直接切到那个会话所在的终端标签页（Terminal / Otty / iTerm2 按 tty 精确到标签，其它终端与 Claude 桌面版切到 App）
+- **状态更准（hook v6）**：新增「压缩中」「等你回答」两个状态；全部工具都显示在做什么（Grep / Glob / MCP / Skill…）；子代理并行数；API 错误（限流 / 计费 / 过载等）用 StopFailure 直接给出原因；普通工具失败不再误报出错，Esc 打断立即回空闲
+
+### v7.0 修复
+
+- **压缩上下文后一直显示 Thinking / 新开会话就显示 Thinking**（[Issue #1](../../issues/1)）：旧 hook 把 SessionStart 一律写成 thinking，而它在新开、`/clear`、`/compact` 之后都会触发。现在新开 / 清空 / 手动压缩后回到空闲，自动压缩（回合中途）才继续显示干活
+- **打开会话后面板不收起**：在会话组件或会话管理里点「打开」，终端起来后面板自动收起，不用再点 ✗
+- **无刘海屏幕上探出行重复**：外接显示器 / 无刘海机型贴顶时主行本身就看得见，不再在下方重复一遍同样的文字（只保留「始终允许」按钮行）
+- **面板周期性卡顿 / 卡死**：音乐、端口、Docker、Git 组件的 AppleScript / 命令行调用移出主线程，且只有放在面板上的组件才轮询（遇到「允许控制 Spotify」授权框时不再冻住面板）
+- **再次打开 App 弹出空白 Settings 窗口**：改为纯 AppKit 入口
+- **Claude 精翻 403**：从 GUI 拉起 claude 时补上 shell 代理环境；**翻译框中文输入法回车变空行**：换成组字安全的输入框
+
 ## v6.0 新特性
 
 - **会话管理（ccsm 集成）**：刘海从"看当前会话状态"升级为"管理所有会话的入口"。新增「会话」组件显示最近会话，点击即在新终端窗口 `claude --resume` 恢复；点「全部 N 个会话」面板切换为完整**会话管理模式**——所有历史会话按项目分组（项目名 + 路径 + 数量徽标），显示标题 / 首条消息 / 分支 / 消息数 / 时间，一键恢复
@@ -94,6 +111,8 @@
 | 音量 | 系统音量滑块，点击图标静音 |
 | 快捷启动 | 一键打开终端/浏览器/Finder/活动监视器 |
 | 会话 | 最近 Claude Code 会话一键恢复，入口进会话管理 |
+| 用量 | 5 小时 / 7 天额度环 + 重置倒计时 + 当前会话上下文 |
+| 翻译 | 复制即译的最近结果，点击复制；进入翻译模式（⌥D 划词 / ⌥S 截图 / ⌥A 输入） |
 
 ## 安装
 
@@ -110,6 +129,16 @@ chmod +x build.sh && ./build.sh
 # 将生成的 NotchClaudeApp.app 拖入 /Applications
 ```
 
+> 自己反复构建时，建议在「钥匙串访问 → 证书助理 → 创建证书」建一张名为 `NotchClaude Dev` 的自签名「代码签名」证书，`build.sh` 会自动用它签名；否则每次构建后辅助功能 / 屏幕录制授权都要重新给。
+
+运行测试（hook 状态机 / statusline 桥都在临时 HOME 里跑，不碰真实配置）：
+
+```sh
+swift test
+# 可选：把关键界面离屏渲染成 PNG 检查布局
+NOTCH_SNAPSHOT_DIR=/tmp/notch-shots swift test --filter SnapshotTests
+```
+
 ### 配置 Claude Code 状态同步
 
 运行一次安装脚本，自动写入 hooks 到 `~/.claude/settings.json`：
@@ -120,7 +149,7 @@ chmod +x build.sh && ./build.sh
 
 脚本会：
 - 安装 / 升级 `~/.claude/hooks/notch-status.sh`（带版本标记，自动识别旧版本并升级）
-- 以**合并方式**在 `~/.claude/settings.json` 中追加 SessionStart / SessionEnd / PreToolUse / PostToolUse / Notification / Stop 等 hook 事件，保留其它工具已有的 hook
+- 以**合并方式**在 `~/.claude/settings.json` 中追加 SessionStart / SessionEnd / UserPromptSubmit / PreToolUse / PostToolUse / PostToolUseFailure / Notification / Stop / StopFailure / PreCompact / PostCompact / SubagentStart / SubagentStop 等 hook 事件，保留其它工具已有的 hook
 - 注册 PermissionRequest **HTTP hook**（`127.0.0.1:23889`），权限请求直达刘海审批；App 未运行时 Claude Code 自动回退终端确认
 
 > v4.0 起，App 每次启动会自动检测并安装/升级 hook，通常无需手动运行此脚本。
@@ -134,12 +163,15 @@ chmod +x build.sh && ./build.sh
 - **拖拽组件**：左右拖拽排序，上下拖出删除
 - **右下角 + 按钮**：进入组件管理，添加新组件
 - **左下角锁定按钮**：锁定/解锁面板展开状态
-- **右键面板**：重置 Claude 状态 / 安装升级 hook / 贴顶显示 / 探出提醒 / 完成通知 / 提示声音 / 上下文按 1M 计算 / 展开玻璃质感（厚 · 薄）/ 会话打开终端 / 关于 / 退出
+- **点 Claude 卡片里的会话 / 点系统通知**：跳回那个会话所在的终端
+- **⌥D / ⌥S / ⌥A**：划词翻译 / 截图识别翻译 / 输入翻译（翻译设置里可关；Esc、✗ 或点面板外收起）
+- **右键面板**：重置 Claude 状态 / 安装升级 hook / 贴顶显示 / 探出提醒 / 完成通知 / 提示声音 / 上下文按 1M 计算 / 用量额度（桥接 statusline）/ 展开玻璃质感（厚 · 薄）/ 会话打开终端 / 关于 / 退出
 
 ## 兼容性
 
-- macOS 13.0+
+- macOS 13.0+（翻译的系统秒出需要 macOS 26+，更早的系统只用大模型精翻）
 - 带 notch 的 MacBook（非 notch 机型也能用，只是位置靠近屏幕顶部中央）
+- 划词翻译需要「辅助功能」权限，截图翻译首次会请求「屏幕录制」权限；跳回终端 / resume 需要对终端的「自动化」授权
 
 ## 技术栈
 
@@ -147,7 +179,10 @@ chmod +x build.sh && ./build.sh
 - 模块化 Widget 注册表架构
 - `NSPanel` borderless / nonactivating
 - Claude Code hooks → 每会话本地 JSON → Swift 轮询聚合
-- Network.framework 本地 HTTP 服务承接 PermissionRequest 双向 hook（挂起连接等用户决定）
+- Network.framework 本地 HTTP 服务承接 PermissionRequest 双向 hook（挂起连接等用户决定；AskUserQuestion 经 updatedInput.answers 回传答案）
+- statusline 透明桥接（保留原命令输出）读取官方上下文百分比与 5h / 7d 额度
+- Translation.framework（离线系统翻译）、Vision（截图 OCR）、DictionaryServices（词典）、AVSpeechSynthesizer（朗读）、Carbon 全局快捷键、AX API 读选区
+- sysctl 由 PID 查 tty / 父进程链，AppleScript 按 tty 选中终端标签页
 - Transcript JSONL 尾部解析：最后回复摘要 / API 错误识别 / 上下文用量
 - 历史会话扫描（`~/.claude/projects` JSONL 流式解析 + mtime 磁盘缓存）、ripgrep/内置全文搜索、AppleScript / CLI 多终端 resume
 - MediaRemote 私有框架读取 Now Playing

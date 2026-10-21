@@ -29,12 +29,12 @@ enum TranscriptParser {
 
     // MARK: - JSONL 尾部读取
 
-    private static func tailEntries(path: String) -> [[String: Any]] {
+    private static func tailEntries(path: String, maxBytes: Int = tailBytes) -> [[String: Any]] {
         guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size > 0 else { return [] }
 
-        let readLength = min(Int(size), tailBytes)
+        let readLength = min(Int(size), maxBytes)
         let truncated = Int(size) > readLength
         try? handle.seek(toOffset: UInt64(Int(size) - readLength))
         guard let data = try? handle.read(upToCount: readLength),
@@ -171,6 +171,44 @@ enum TranscriptParser {
         }
         guard let current else { return nil }
         return (current, modelHints1M || watermark > 200_000)
+    }
+
+    // MARK: - 打断检测
+
+    // 用户在思考/输出中途按 Esc：没有任何 hook 触发，transcript 末尾会多一条
+    // "[Request interrupted by user]" 的 user 条目。每秒轮询调用，按文件 mtime 缓存结论。
+    final class InterruptDetector {
+        private var cache: [String: (mtime: Date, interrupted: Bool)] = [:]
+
+        func endsWithInterrupt(path: String) -> Bool {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+            guard let mtime = attrs?[.modificationDate] as? Date else { return false }
+            if let hit = cache[path], hit.mtime == mtime { return hit.interrupted }
+            let result = TranscriptParser.lastTurnEntryIsInterrupt(path: path)
+            cache[path] = (mtime, result)
+            if cache.count > 32 { cache = [path: (mtime, result)] }
+            return result
+        }
+    }
+
+    fileprivate static func lastTurnEntryIsInterrupt(path: String) -> Bool {
+        // 打断标记一定是最近几条之一，读 64KB 足够。
+        for entry in tailEntries(path: path, maxBytes: 64 * 1024).reversed() {
+            let type = entry["type"] as? String ?? ""
+            if type == "assistant" { return false }
+            guard type == "user", entry["isSidechain"] as? Bool != true else { continue }
+            let content = (entry["message"] as? [String: Any])?["content"]
+            let text: String
+            if let str = content as? String {
+                text = str
+            } else if let blocks = content as? [[String: Any]] {
+                text = blocks.compactMap { $0["text"] as? String }.joined()
+            } else {
+                text = ""
+            }
+            return text.hasPrefix("[Request interrupted by user")
+        }
+        return false
     }
 
     private static func intValue(_ value: Any?) -> Int {

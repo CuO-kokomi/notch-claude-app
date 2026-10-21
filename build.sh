@@ -35,8 +35,8 @@ if [[ -f AppIcon.icns ]]; then
 fi
 
 # 内置安装脚本，供 app 启动时自动安装/升级 Claude Code hook。
-cp install-claude-hooks.sh NotchClaudeApp.app/Contents/Resources/
-chmod +x NotchClaudeApp.app/Contents/Resources/install-claude-hooks.sh
+cp install-claude-hooks.sh install-statusline.sh NotchClaudeApp.app/Contents/Resources/
+chmod +x NotchClaudeApp.app/Contents/Resources/install-claude-hooks.sh NotchClaudeApp.app/Contents/Resources/install-statusline.sh
 
 # ——— 写入 Info.plist ———
 cat > NotchClaudeApp.app/Contents/Info.plist << 'PLIST'
@@ -57,9 +57,9 @@ cat > NotchClaudeApp.app/Contents/Info.plist << 'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>6.0</string>
+    <string>7.0</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>7</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -73,7 +73,25 @@ cat > NotchClaudeApp.app/Contents/Info.plist << 'PLIST'
 PLIST
 
 # ——— 签名 ———
+# ad-hoc 签名（-）的身份就是二进制哈希，每次构建都变：系统会把新构建当成另一个 App，
+# 辅助功能 / 屏幕录制 / 自动化授权全部失效。钥匙串里有固定的代码签名证书就用它
+# （默认找名为 "NotchClaude Dev" / "NotchClaudeDev" 的自签名证书，可用 NOTCH_SIGN_ID 指定），授权就能跨构建保留。
 chmod +x NotchClaudeApp.app/Contents/MacOS/NotchClaudeApp
-codesign --force --deep --sign - NotchClaudeApp.app
+SIGN_ID="${NOTCH_SIGN_ID:-}"
+if [[ -z "$SIGN_ID" ]]; then
+    for candidate in "NotchClaude Dev" "NotchClaudeDev"; do
+        if security find-identity -p codesigning 2>/dev/null | grep -qF "\"$candidate\""; then
+            SIGN_ID="$candidate"
+            break
+        fi
+    done
+fi
+if [[ -n "$SIGN_ID" ]] && security find-identity -p codesigning 2>/dev/null | grep -qF "\"$SIGN_ID\""; then
+    codesign --force --deep --sign "$SIGN_ID" NotchClaudeApp.app
+    echo "Signed with: $SIGN_ID"
+else
+    codesign --force --deep --sign - NotchClaudeApp.app
+    echo "Signed ad-hoc（未找到签名证书，每次重新构建都需要重新授权）"
+fi
 
 echo "Done: NotchClaudeApp.app"

@@ -5,6 +5,11 @@ struct NotchPanelView: View {
     @State private var isExpanded = false
     @State private var isAddMode = false
     @State private var isSessionMode = false
+    // 提问模式：有待回答的选择题时，展开的面板整块显示题目与选项。
+    @State private var isQuestionMode = false
+    // 翻译模式：⌥D / ⌥S / ⌥A 或卡片打开，整块显示原文 / 译文；常驻到 ✗、Esc 或点面板外。
+    @State private var isTranslateMode = false
+    @State private var translateFocusInput = false
     @State private var isLocked = false
     @State private var isDraggingWidget = false
     @State private var collapseTask: DispatchWorkItem?
@@ -14,6 +19,9 @@ struct NotchPanelView: View {
     // 贴顶模式探出态：文字变化时向下伸出一行提醒，几秒后收回；待审批时持续伸出。
     @State private var isPeeking = false
     @State private var peekRetractTask: DispatchWorkItem?
+    // 无刘海屏（外接显示器等）主行不被遮挡，探出行只保留「始终允许」按钮，不再重复文字。
+    @State private var screenHasNotch = true
+    @State private var isHovering = false
     @StateObject private var widgetEnv = WidgetEnvironment()
     @StateObject private var widgetConfig = WidgetConfigurationManager()
     @AppStorage("flushToTop") private var flushToTop = false
@@ -27,8 +35,12 @@ struct NotchPanelView: View {
     let onWidgetCountChanged: (Int) -> Void
     let onAddModeChanged: (Bool) -> Void
     let onSessionModeChanged: (Bool) -> Void
+    let onQuestionModeChanged: (Bool) -> Void
+    let onTranslateModeChanged: (Bool) -> Void
     // 控制器用精确岛体矩形判定的悬停（替代 SwiftUI onHover，死区不误展开）。
     let hoverInside: AnyPublisher<Bool, Never>
+    // 面板所在屏幕是否有物理刘海，由控制器按屏幕安全区判定。
+    let hasNotch: AnyPublisher<Bool, Never>
     // 回传探出行数给控制器算交互区域（纯数据，控制器不得借此 setFrame）。
     let onPeekChanged: (Int) -> Void
 
@@ -58,6 +70,7 @@ struct NotchPanelView: View {
             handleClaudeEvent(event)
         }
         .onReceive(hoverInside) { inside in
+            isHovering = inside
             if inside {
                 // 收起态显示权限审批按钮时不展开（保留收起态的 ✓/✗ 直接操作）。
                 if isExpanded || widgetEnv.permissions.pending.isEmpty { expand() }
@@ -74,12 +87,38 @@ struct NotchPanelView: View {
         .onChange(of: isSessionMode) { newValue in
             onSessionModeChanged(newValue)
         }
+        .onChange(of: isQuestionMode) { newValue in
+            onQuestionModeChanged(newValue)
+        }
+        .onChange(of: isTranslateMode) { newValue in
+            onTranslateModeChanged(newValue)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .notchOpenTranslator)) { note in
+            openTranslator(focusInput: note.userInfo?["focusInput"] as? Bool ?? false)
+        }
+        // 新题到达时正展开着就直接切过去；题目被答完 / 在终端处理掉就退出提问模式。
+        .onChange(of: widgetEnv.permissions.pendingQuestions.first?.id) { id in
+            if id != nil {
+                if isExpanded && !isAddMode && !isSessionMode && !isTranslateMode { isQuestionMode = true }
+            } else if isQuestionMode {
+                if isExpanded {
+                    collapseAfterAction()
+                } else {
+                    isQuestionMode = false
+                }
+            }
+        }
         // 会话小组件的「管理全部」按钮：切到会话管理模式（与加号模式互斥）。
         .onReceive(NotificationCenter.default.publisher(for: .notchOpenSessionManager)) { _ in
             guard isExpanded else { return }
             isAddMode = false
             isSessionMode = true
         }
+        // 会话已在终端打开：面板收起，不用再手动点 ✗。
+        .onReceive(NotificationCenter.default.publisher(for: .notchCollapseRequested)) { _ in
+            collapseAfterAction()
+        }
+        .onReceive(hasNotch) { screenHasNotch = $0 }
         // 贴顶模式：状态/工具/目标文字变化时探出一行提醒（耗时秒数跳动不触发）。
         .onChange(of: peekTriggerKey) { _ in
             triggerPeek()
@@ -171,16 +210,24 @@ struct NotchPanelView: View {
                     }
                 }
                 .frame(height: 42)
-                if peekLineCount >= 1 {
+                if screenHasNotch && peekLineCount >= 1 {
                     peekLine
                 }
-                if peekLineCount >= 2, let request = widgetEnv.permissions.pending.first {
+                if showsAlwaysAllowLine, let request = widgetEnv.permissions.pending.first {
                     peekAlwaysAllowLine(request)
                 }
             }
-            // 左右图标/按钮独立于行结构：仅两行探出（文字 + 始终允许）时钉在探出区域内
-            // 垂直居中（底部对齐 + 区域等高），其余情况一律相对整个岛体居中。
-            if widgetEnv.permissions.pending.first != nil && peekLineCount >= 2 {
+            // 左右图标/按钮独立于行结构：刘海屏两行探出（文字 + 始终允许）时钉在探出区域内
+            // 垂直居中（主行被刘海挡住）；无刘海屏有探出时跟主行对齐；其余相对整个岛体居中。
+            if !screenHasNotch && peekLineCount >= 1 {
+                HStack {
+                    collapsedLeftItem
+                    Spacer()
+                    collapsedRightItem
+                }
+                .frame(height: 42)
+                .frame(maxHeight: .infinity, alignment: .top)
+            } else if widgetEnv.permissions.pending.first != nil && peekLineCount >= 2 {
                 HStack {
                     collapsedLeftItem
                     Spacer()
@@ -200,12 +247,19 @@ struct NotchPanelView: View {
     }
 
     // 探出行数：审批时 1 行文字 +（有规则建议时）1 行"始终允许"；平时文字变化探出 1 行。
+    // 文字行只为刘海屏存在——主行被物理刘海挡住才需要在下方复述；无刘海屏只探出按钮行。
     private var peekLineCount: Int {
         guard flushToTop, !peekDisabled, !isExpanded else { return 0 }
+        let textLine = screenHasNotch ? 1 : 0
         if let request = widgetEnv.permissions.pending.first {
-            return request.alwaysAllowSuggestion != nil ? 2 : 1
+            return textLine + (request.alwaysAllowSuggestion != nil ? 1 : 0)
         }
-        return isPeeking ? 1 : 0
+        return isPeeking ? textLine : 0
+    }
+
+    private var showsAlwaysAllowLine: Bool {
+        guard widgetEnv.permissions.pending.first?.alwaysAllowSuggestion != nil else { return false }
+        return peekLineCount == (screenHasNotch ? 2 : 1)
     }
 
     @ViewBuilder
@@ -371,10 +425,13 @@ struct NotchPanelView: View {
         .offset(y: 2)
     }
 
-    // 第二行 = 状态/工具文字 + 多会话数量角标（×N 跟文字同行）。
+    // 第二行 = 状态/工具文字 + 子代理数 + 多会话数量角标（×N 跟文字同行）。
     private var collapsedSecondLine: String {
+        var line = collapsedDetailText
+        let agents = widgetEnv.claudeStatus.sessions.first?.subagentCount ?? 0
+        if agents > 0 && !showCompletionCheck { line += " · \(agents)代理" }
         let count = widgetEnv.claudeStatus.sessions.count
-        return count >= 2 ? "\(collapsedDetailText)  ×\(count)" : collapsedDetailText
+        return count >= 2 ? "\(line)  ×\(count)" : line
     }
 
     private var collapsedDetailText: String {
@@ -387,6 +444,10 @@ struct NotchPanelView: View {
         if claude.status == .running, let detail = claude.detail, !detail.isEmpty {
             let short = detail.count > 14 ? String(detail.prefix(14)) + "…" : detail
             return claude.toolElapsed > 0 ? "\(short)  \(claude.toolElapsed)s" : short
+        }
+        // 等你回答：直接把问题露出来，悬停展开即可作答。
+        if claude.status == .question, let detail = claude.detail, !detail.isEmpty {
+            return detail.count > 16 ? String(detail.prefix(16)) + "…" : detail
         }
         if let timerText = widgetEnv.timerModel.collapsedStatusText {
             return "\(claude.status.displayText)  \(timerText)"
@@ -403,6 +464,14 @@ struct NotchPanelView: View {
             } else if isSessionMode {
                 SessionManagerView(provider: widgetEnv.sessionHistory, isSessionMode: $isSessionMode)
                     .frame(maxHeight: .infinity, alignment: .top)
+            } else if isTranslateMode {
+                TranslationView(
+                    provider: widgetEnv.translator,
+                    focusInputOnAppear: translateFocusInput,
+                    onClose: collapseAfterAction
+                )
+            } else if isQuestionMode, let request = widgetEnv.permissions.pendingQuestions.first {
+                questionView(request)
             } else {
                 WidgetDragContainer(
                     config: widgetConfig,
@@ -414,7 +483,7 @@ struct NotchPanelView: View {
                 .padding(.vertical, 10)
             }
 
-            if !isAddMode && !isSessionMode {
+            if !isAddMode && !isSessionMode && !isQuestionMode && !isTranslateMode {
                 VStack {
                     Spacer()
                     HStack {
@@ -447,6 +516,50 @@ struct NotchPanelView: View {
         }
     }
 
+    // 快捷键可能在面板收起、鼠标远在别处时触发：直接切模式并展开，不等悬停。
+    private func openTranslator(focusInput: Bool) {
+        collapseTask?.cancel()
+        translateFocusInput = focusInput
+        let wasWide = isSessionMode || isQuestionMode || isTranslateMode
+        isAddMode = false
+        isSessionMode = false
+        isQuestionMode = false
+        isTranslateMode = true
+        if isExpanded || wasWide {
+            expand()
+        } else {
+            expandAfterWidening(requireHover: false)
+        }
+    }
+
+    // 进入宽模式会让控制器改窗口宽度（setFrame）：先在收起态改完，稍后再展开，
+    // 绝不让 setFrame 和展开弹簧同帧（NSHostingView 约束重入会直接闪退）。
+    private func expandAfterWidening(requireHover: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            // 悬停触发的：这 50ms 里鼠标已经移走就不展开了。
+            guard !requireHover || isHovering else { return }
+            expandNow()
+        }
+    }
+
+    private func questionView(_ request: QuestionRequest) -> some View {
+        let projectName = widgetEnv.claudeStatus.sessions
+            .first { $0.id == request.sessionId }?.projectName
+        return QuestionView(
+            request: request,
+            projectName: projectName,
+            onAnswer: { answers in
+                widgetEnv.permissions.answer(request.id, answers: answers)
+            },
+            onDeferToTerminal: {
+                widgetEnv.permissions.release(request.id)
+                if let sid = request.sessionId { widgetEnv.focusSession(sid) }
+            }
+        )
+        // 每个请求一份独立的作答进度。
+        .id(request.id)
+    }
+
     private func titleAlignment(for index: Int) -> Alignment {
         let count = widgetConfig.activeDescriptors.count
         if count <= 1 { return .leading }
@@ -460,13 +573,26 @@ struct NotchPanelView: View {
         collapseTask?.cancel()
         collapseTask = nil
         guard !isExpanded else { return }
+        if !isAddMode && !isSessionMode && !isTranslateMode && !isQuestionMode
+            && !widgetEnv.permissions.pendingQuestions.isEmpty {
+            isQuestionMode = true
+            expandAfterWidening(requireHover: true)
+            return
+        }
+        expandNow()
+    }
+
+    private func expandNow() {
+        collapseTask?.cancel()
+        collapseTask = nil
+        guard !isExpanded else { return }
         isExpanded = true
         onExpandedChanged(true)
     }
 
     private func scheduleCollapse() {
-        // 会话模式下面板常驻（搜索打字期间鼠标移出也不能塌缩）。
-        guard !isAddMode && !isSessionMode && !isDraggingWidget && !isLocked else { return }
+        // 会话 / 翻译模式下面板常驻（打字期间鼠标移出也不能塌缩）。
+        guard !isAddMode && !isSessionMode && !isTranslateMode && !isDraggingWidget && !isLocked else { return }
         collapseTask?.cancel()
         let task = DispatchWorkItem {
             guard isExpanded else { return }
@@ -475,6 +601,30 @@ struct NotchPanelView: View {
         }
         collapseTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: task)
+    }
+
+    // 点击后已把用户带去别处（如 resume 打开了终端）：先收起，等收起弹簧落定后再退出会话/加号模式。
+    // 退出会话模式会让控制器改窗口宽度（setFrame），不能和收起形变同帧发生。
+    private func collapseAfterAction() {
+        guard isExpanded else { return }
+        if isLocked {
+            isAddMode = false
+            isSessionMode = false
+            isQuestionMode = false
+            isTranslateMode = false
+            return
+        }
+        collapseTask?.cancel()
+        collapseTask = nil
+        isExpanded = false
+        onExpandedChanged(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            isAddMode = false
+            isSessionMode = false
+            isTranslateMode = false
+            // 收起期间又来了新题就留在提问模式，下次展开直接显示。
+            isQuestionMode = !widgetEnv.permissions.pendingQuestions.isEmpty
+        }
     }
 
     // 完成时溢出 notch 的绿光描边脉冲，由 completionGlowLevel 驱动呼吸。
@@ -515,107 +665,6 @@ struct NotchPanelView: View {
         }
         completionRevertTask = revert
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.9, execute: revert)
-    }
-}
-
-struct WidgetDragContainer: View {
-    @ObservedObject var config: WidgetConfigurationManager
-    @ObservedObject var widgetEnv: WidgetEnvironment
-    @Binding var isDragging: Bool
-    let titleAlignmentFor: (Int) -> Alignment
-
-    @State private var draggingID: String?
-    @State private var dragTranslation: CGFloat = 0
-    @State private var dragVerticalOffset: CGFloat = 0
-    @State private var swapAdjustment: CGFloat = 0
-    @State private var widgetWidth: CGFloat = 0
-
-    private var isRemoveReady: Bool {
-        guard config.activeWidgetIDs.count > WidgetConfigurationManager.minWidgets else { return false }
-        return abs(dragVerticalOffset) > 60
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            HStack(spacing: 12) {
-                ForEach(Array(config.activeDescriptors.enumerated()), id: \.element.id) { index, desc in
-                    let isDragTarget = draggingID == desc.id
-                    desc.viewBuilder(widgetEnv, titleAlignmentFor(index))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(isDragTarget ? (isRemoveReady ? 0.15 : 0.4) : 1.0)
-                        .scaleEffect(isDragTarget ? (isRemoveReady ? 0.85 : 0.95) : 1.0)
-                        .overlay(
-                            Group {
-                                if isDragTarget && isRemoveReady {
-                                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                        .stroke(.red.opacity(0.6), lineWidth: 2)
-                                        .overlay(
-                                            Image(systemName: "trash")
-                                                .font(.system(size: 18, weight: .semibold))
-                                                .foregroundStyle(.red.opacity(0.7))
-                                        )
-                                }
-                            }
-                        )
-                        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: isRemoveReady)
-                        .gesture(
-                            DragGesture(coordinateSpace: .global)
-                                .onChanged { value in
-                                    if draggingID == nil {
-                                        draggingID = desc.id
-                                        isDragging = true
-                                        let count = CGFloat(config.activeDescriptors.count)
-                                        widgetWidth = (geo.size.width - 12 * (count - 1)) / count
-                                        swapAdjustment = 0
-                                    }
-                                    dragTranslation = value.translation.width
-                                    dragVerticalOffset = value.translation.height
-                                    handleReorder()
-                                }
-                                .onEnded { _ in
-                                    if isRemoveReady {
-                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                                            if let id = draggingID {
-                                                config.remove(id)
-                                            }
-                                        }
-                                    }
-                                    draggingID = nil
-                                    isDragging = false
-                                    dragTranslation = 0
-                                    dragVerticalOffset = 0
-                                    swapAdjustment = 0
-                                }
-                        )
-                }
-            }
-        }
-    }
-
-    private func handleReorder() {
-        guard let id = draggingID,
-              let currentIndex = config.activeWidgetIDs.firstIndex(of: id) else { return }
-
-        let step = widgetWidth + 12
-        let effectiveOffset = dragTranslation - swapAdjustment
-
-        if effectiveOffset > step / 2, currentIndex < config.activeWidgetIDs.count - 1 {
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                config.activeWidgetIDs.move(
-                    fromOffsets: IndexSet(integer: currentIndex),
-                    toOffset: currentIndex + 2
-                )
-            }
-            swapAdjustment += step
-        } else if effectiveOffset < -step / 2, currentIndex > 0 {
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                config.activeWidgetIDs.move(
-                    fromOffsets: IndexSet(integer: currentIndex),
-                    toOffset: currentIndex - 1
-                )
-            }
-            swapAdjustment -= step
-        }
     }
 }
 
@@ -679,207 +728,3 @@ private struct SquareTopPanelShape: Shape {
         return path
     }
 }
-
-// 任务完成时短暂替换状态图标的绿色对勾，带一次弹性放大。
-struct CompletionCheckIcon: View {
-    @State private var popped = false
-
-    var body: some View {
-        ZStack {
-            Circle().fill(Color.green)
-            Circle().stroke(.white.opacity(0.16), lineWidth: 1)
-            Image(systemName: "checkmark")
-                .font(.system(size: 13, weight: .heavy))
-                .foregroundStyle(.black.opacity(0.85))
-        }
-        .scaleEffect(popped ? 1.0 : 0.5)
-        .onAppear {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.5)) { popped = true }
-        }
-    }
-}
-
-struct ClaudeStatusIcon: View {
-    let status: ClaudeStatus
-    let compact: Bool
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(status.color.opacity(status == .idle ? 0.30 : 0.95))
-            Circle()
-                .stroke(.white.opacity(0.16), lineWidth: 1)
-            Image(systemName: status.symbolName)
-                .font(.system(size: compact ? 13 : 22, weight: .bold))
-                .foregroundStyle(status == .idle ? .white.opacity(0.82) : .black.opacity(0.82))
-        }
-    }
-}
-
-struct ClaudeStatusWidget: View {
-    @ObservedObject var claude: ClaudeStatusProvider
-    @ObservedObject var permissions: PermissionServer
-    var titleAlignment: Alignment = .leading
-
-    var body: some View {
-        WidgetCard(title: cardTitle, titleAlignment: titleAlignment) {
-            if let request = permissions.pending.first {
-                permissionContent(request)
-            } else if claude.sessions.count >= 2 {
-                sessionListContent
-            } else {
-                singleSessionContent
-            }
-        }
-    }
-
-    // 上下文用量直接挂在标题上：Claude · 上下文 23%。
-    private var cardTitle: String {
-        guard let percent = claude.sessions.first?.contextPercent else { return "Claude" }
-        return "Claude · 上下文 \(percent)%"
-    }
-
-    // MARK: - 权限审批
-
-    private func permissionContent(_ request: PermissionRequest) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                ClaudeStatusIcon(status: .allow, compact: false)
-                    .frame(width: 42, height: 42)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("需要授权")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.white)
-                    Text(permissionSubtitle)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                }
-            }
-            if let detail = request.detail {
-                Text(detail)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.74))
-                    .lineLimit(request.alwaysAllowSuggestion != nil ? 1 : 2)
-                    .truncationMode(.tail)
-            }
-            // 卡片宽度有限，三个按钮排不下：允许/拒绝一行，始终允许单独一行。
-            HStack(spacing: 8) {
-                permissionButton("允许", color: .green) {
-                    permissions.respond(request.id, decision: .allow)
-                }
-                permissionButton("拒绝", color: .red) {
-                    permissions.respond(request.id, decision: .deny)
-                }
-            }
-            if request.alwaysAllowSuggestion != nil {
-                permissionButton("始终允许", color: .orange) {
-                    permissions.respond(request.id, decision: .alwaysAllow)
-                }
-            }
-        }
-    }
-
-    private var permissionSubtitle: String {
-        guard let request = permissions.pending.first else { return "" }
-        let queued = permissions.pending.count - 1
-        return queued > 0 ? "\(request.toolName) · 还有 \(queued) 个排队" : request.toolName
-    }
-
-    private func permissionButton(_ label: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.black.opacity(0.85))
-                .lineLimit(1)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity)
-                .background(Capsule().fill(color.opacity(0.9)))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - 单会话
-
-    private var singleSessionContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                ClaudeStatusIcon(status: claude.status, compact: false)
-                    .frame(width: 42, height: 42)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(claude.status.displayText)
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.white)
-                    Text(secondaryText)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.56))
-                        .lineLimit(2)
-                }
-            }
-            // 任务交回时展示 Claude 最后一条回复的摘要，"走开即用"看一眼结果。
-            if claude.status == .waiting, let result = claude.sessions.first?.lastResult {
-                Text(result)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-            }
-            Text(claude.status.actionText)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(claude.status.color)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-    }
-
-    // 运行中显示当前工具与目标（如 Edit · App.swift · 12s），否则显示状态说明。
-    private var secondaryText: String {
-        guard claude.status == .running, let detail = claude.detail, !detail.isEmpty else {
-            return claude.status.description
-        }
-        var line = detail
-        if let toolName = claude.tool, !toolName.isEmpty {
-            line = "\(toolName) · \(detail)"
-        }
-        if claude.toolElapsed > 0 {
-            line += " · \(claude.toolElapsed)s"
-        }
-        return line
-    }
-
-    // MARK: - 多会话列表
-
-    private var sessionListContent: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ForEach(claude.sessions.prefix(3)) { session in
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(session.status.color)
-                        .frame(width: 9, height: 9)
-                    Text(session.projectName ?? String(session.id.prefix(8)))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Text(sessionRowText(session))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(session.status.color)
-                        .lineLimit(1)
-                }
-            }
-            if claude.sessions.count > 3 {
-                Text("+\(claude.sessions.count - 3) 个会话")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
-        }
-    }
-
-    private func sessionRowText(_ session: ClaudeSession) -> String {
-        if session.status == .running, let detail = session.detail, !detail.isEmpty {
-            return detail.count > 12 ? String(detail.prefix(12)) + "…" : detail
-        }
-        return session.status.displayText
-    }
-}
-

@@ -13,6 +13,11 @@ let package = Package(
         .executableTarget(
             name: "NotchClaudeApp",
             path: "Sources/NotchClaudeApp"
+        ),
+        .testTarget(
+            name: "NotchClaudeAppTests",
+            dependencies: ["NotchClaudeApp"],
+            path: "Tests/NotchClaudeAppTests"
         )
     ]
 )

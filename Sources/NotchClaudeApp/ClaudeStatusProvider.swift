@@ -2,10 +2,12 @@ import SwiftUI
 import Combine
 
 // Claude Code 状态发生关键跃迁时发出的一次性事件，供通知 / notch 动画消费。
+// 带上会话 id：点系统通知可以跳回那个会话所在的终端。
 enum ClaudeEvent {
-    case completed(elapsed: TimeInterval)  // 活跃态 → 等待你（任务交回）
-    case needsPermission                   // 需要切回授权
-    case failed                            // 任务出错
+    case completed(elapsed: TimeInterval, sessionID: String)  // 活跃态 → 等待你（任务交回）
+    case needsPermission(sessionID: String)                    // 需要切回授权
+    case needsAnswer(sessionID: String)                        // 选择题 / 计划确认在等你
+    case failed(sessionID: String)                             // 任务出错
 }
 
 // 单个 Claude Code 会话的状态快照，由 hook 写入 sessions/<id>.json。
@@ -22,6 +24,9 @@ struct ClaudeSession: Identifiable {
     var hookResult: String?    // Stop payload 自带的最后回复（last_assistant_message）
     var lastResult: String?    // 完成时展示的最后回复摘要
     var contextPercent: Int?   // 上下文窗口用量百分比
+    var cwd: String?
+    var subagentCount = 0      // 正在跑的子代理数（hook 的 <id>.agents/ 标记文件）
+    var errorType: String?     // StopFailure 给出的 API 错误类型（rate_limit 等）
 }
 
 @MainActor
@@ -76,14 +81,41 @@ final class ClaudeStatusProvider: ObservableObject {
         for url in files where url.pathExtension == "json" {
             guard let data = try? Data(contentsOf: url),
                   let payload = try? JSONDecoder().decode(SessionPayload.self, from: data) else { continue }
+            let fileID = url.deletingPathExtension().lastPathComponent
+            let agentsDir = Self.sessionsDir.appendingPathComponent("\(fileID).agents")
             // claude 进程已退出（崩溃/被杀，没走到 SessionEnd）或状态过期 → 清掉孤儿会话文件。
             if payload.isStale || !payload.processAlive {
                 try? fm.removeItem(at: url)
+                try? fm.removeItem(at: agentsDir)
                 continue
             }
-            loaded.append(payload.session(id: url.deletingPathExtension().lastPathComponent))
+            var session = payload.session(id: fileID)
+            session.subagentCount = Self.liveSubagents(in: agentsDir)
+            // 思考/输出中途按 Esc 不触发任何 hook，只在 transcript 末尾留下打断标记。
+            if session.status.isActive,
+               let updated = session.updatedAt, Date().timeIntervalSince(updated) > 3,
+               let path = session.transcriptPath,
+               interruptDetector.endsWithInterrupt(path: path) {
+                session.status = .idle
+                session.tool = nil
+                session.detail = nil
+            }
+            loaded.append(session)
         }
         apply(sessions: loaded)
+    }
+
+    private let interruptDetector = TranscriptParser.InterruptDetector()
+
+    // 子代理标记文件计数；超过 30 分钟没结束的视为崩溃残留，不计入。
+    private nonisolated static func liveSubagents(in dir: URL) -> Int {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path), !names.isEmpty else { return 0 }
+        return names.filter { name in
+            let attrs = try? fm.attributesOfItem(atPath: dir.appendingPathComponent(name).path)
+            let modified = attrs?[.modificationDate] as? Date ?? .distantPast
+            return Date().timeIntervalSince(modified) < 30 * 60
+        }.count
     }
 
     private func apply(sessions loaded: [ClaudeSession]) {
@@ -101,9 +133,17 @@ final class ClaudeStatusProvider: ObservableObject {
             case .waiting where previous.isActive:
                 handleCompletion(of: session)
             case .allow where previous != .allow:
-                events.send(.needsPermission)
+                events.send(.needsPermission(sessionID: session.id))
+            case .question where previous != .question:
+                events.send(.needsAnswer(sessionID: session.id))
             case .error where previous != .error:
-                events.send(.failed)
+                // StopFailure 直接给出错误类型，不用再去 transcript 里猜。
+                if let type = session.errorType {
+                    let reason = ClaudeStatus.describeAPIError(type)
+                    let details = session.hookResult.map { " · \($0)" } ?? ""
+                    lastResults[session.id] = Self.cleanResult("API 错误：\(reason)\(details)")
+                }
+                events.send(.failed(sessionID: session.id))
             default:
                 break
             }
@@ -169,7 +209,7 @@ final class ClaudeStatusProvider: ObservableObject {
             if let apiError = parsed.apiError {
                 prevStatus[session.id] = .error
                 lastResults[session.id] = "API 错误：\(apiError)"
-                events.send(.failed)
+                events.send(.failed(sessionID: session.id))
                 return
             }
             if resultText == nil {
@@ -179,7 +219,7 @@ final class ClaudeStatusProvider: ObservableObject {
         if let resultText {
             lastResults[session.id] = Self.cleanResult(resultText)
         }
-        events.send(.completed(elapsed: elapsed))
+        events.send(.completed(elapsed: elapsed, sessionID: session.id))
     }
 
     nonisolated static let context1MKey = "contextWindow1M"
@@ -211,10 +251,11 @@ private struct SessionPayload: Decodable {
     let pid: Int32?
     let transcriptPath: String?
     let result: String?
+    let errorType: String?
 
     private enum CodingKeys: String, CodingKey {
         case status, tool, detail, updatedAt, toolStartedAt
-        case sessionId, cwd, pid, transcriptPath, result
+        case sessionId, cwd, pid, transcriptPath, result, errorType
     }
 
     init(from decoder: Decoder) throws {
@@ -229,6 +270,7 @@ private struct SessionPayload: Decodable {
         pid = try container.decodeIfPresent(Int32.self, forKey: .pid)
         transcriptPath = try container.decodeIfPresent(String.self, forKey: .transcriptPath)
         result = try container.decodeIfPresent(String.self, forKey: .result)
+        errorType = try container.decodeIfPresent(String.self, forKey: .errorType)
     }
 
     private static func parseDate(_ raw: String?) -> Date? {
@@ -260,7 +302,9 @@ private struct SessionPayload: Decodable {
             transcriptPath: transcriptPath,
             toolStartedAt: toolStartedAt,
             updatedAt: updatedAt,
-            hookResult: result
+            hookResult: result,
+            cwd: cwd,
+            errorType: errorType
         )
     }
 }
@@ -270,24 +314,28 @@ enum ClaudeStatus: String {
     case idle
     case thinking
     case running
+    case compacting
     case waiting
+    case question
     case allow
     case error
 
     // 活跃态：Claude 正在干活，是判定“任务完成”跃迁的前提。
     var isActive: Bool {
         switch self {
-        case .thinking, .running: true
+        case .thinking, .running, .compacting: true
         default: false
         }
     }
 
-    // 多会话聚合时的关注优先级：要授权的最优先，其次出错，再次正在干活。
+    // 多会话聚合时的关注优先级：要授权的最优先，其次等你回答、出错，再次正在干活。
     var priority: Int {
         switch self {
-        case .allow: 6
-        case .error: 5
-        case .running: 4
+        case .allow: 8
+        case .question: 7
+        case .error: 6
+        case .running: 5
+        case .compacting: 4
         case .thinking: 3
         case .waiting: 2
         case .idle: 1
@@ -301,7 +349,9 @@ enum ClaudeStatus: String {
         case .idle: "Idle"
         case .thinking: "Thinking"
         case .running: "Running"
+        case .compacting: "Compacting"
         case .waiting: "Waiting"
+        case .question: "Needs Answer"
         case .allow: "Needs Allow"
         case .error: "Error"
         }
@@ -313,7 +363,9 @@ enum ClaudeStatus: String {
         case .idle: "Claude Code 当前空闲"
         case .thinking: "正在思考或生成方案"
         case .running: "正在执行工具或命令"
+        case .compacting: "正在压缩上下文"
         case .waiting: "等待你继续输入"
+        case .question: "Claude 在等你做选择"
         case .allow: "需要切回 Claude Code 授权"
         case .error: "任务遇到错误"
         }
@@ -325,7 +377,9 @@ enum ClaudeStatus: String {
         case .idle: "可以开始新任务"
         case .thinking: "保持当前窗口即可"
         case .running: "等待执行完成"
+        case .compacting: "压缩完成后自动继续"
         case .waiting: "切回输入下一步"
+        case .question: "切回终端选择选项"
         case .allow: "切回并点击 Allow"
         case .error: "切回查看错误"
         }
@@ -337,7 +391,9 @@ enum ClaudeStatus: String {
         case .idle: "moon.zzz.fill"
         case .thinking: "brain.head.profile"
         case .running: "terminal.fill"
+        case .compacting: "arrow.down.right.and.arrow.up.left"
         case .waiting: "text.bubble.fill"
+        case .question: "questionmark.circle.fill"
         case .allow: "hand.raised.fill"
         case .error: "exclamationmark.triangle.fill"
         }
@@ -349,7 +405,9 @@ enum ClaudeStatus: String {
         case .idle: .white.opacity(0.64)
         case .thinking: .purple
         case .running: .green
+        case .compacting: .cyan
         case .waiting: .yellow
+        case .question: .pink
         case .allow: .orange
         case .error: .red
         }
@@ -357,10 +415,29 @@ enum ClaudeStatus: String {
 
     var isAnimated: Bool {
         switch self {
-        case .thinking, .running, .allow:
+        case .thinking, .running, .compacting, .question, .allow:
             true
         case .disconnected, .idle, .waiting, .error:
             false
+        }
+    }
+
+    // StopFailure 的 error 枚举 → 一句人话。
+    static func describeAPIError(_ type: String) -> String {
+        switch type {
+        case "rate_limit": "触发限流（额度用尽或请求过快）"
+        case "billing_error": "计费失败"
+        case "overloaded": "服务过载，稍后重试"
+        case "authentication_failed": "认证失败，需要重新登录"
+        case "oauth_org_not_allowed": "组织不允许该账号使用"
+        case "account_on_hold": "账号已被暂停"
+        case "verification_required": "需要验证账号"
+        case "invalid_request": "请求无效"
+        case "model_not_found": "模型不可用"
+        case "server_error": "服务端错误"
+        case "max_output_tokens": "输出超出长度上限"
+        case "cloud_credential_error": "云服务凭证错误"
+        default: "未知错误"
         }
     }
 }

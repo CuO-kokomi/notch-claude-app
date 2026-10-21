@@ -17,6 +17,8 @@ final class NotchPanelController: NSObject {
     private var expandedWidth: CGFloat = 720
     private var isInAddMode = false
     private var isInSessionMode = false
+    private var isInQuestionMode = false
+    private var isInTranslateMode = false
     private var panel: NSPanel!
     private var rootView: NotchPanelView!
     private var isExpanded = false
@@ -33,6 +35,8 @@ final class NotchPanelController: NSObject {
     // 鼠标是否落在当前可见岛体矩形内——驱动展开/收起。比 SwiftUI onHover 精确，
     // 死区（透明窗口的展开区范围）永远判 false，不会误展开。
     private let hoverInside = CurrentValueSubject<Bool, Never>(false)
+    // 面板所在屏幕是否有物理刘海：没有刘海时主行文字本身可见，探出行会和它重复。
+    private let screenHasNotch = CurrentValueSubject<Bool, Never>(true)
 
     override init() {
         super.init()
@@ -51,7 +55,17 @@ final class NotchPanelController: NSObject {
             onSessionModeChanged: { [weak self] inSessionMode in
                 self?.handleSessionModeChange(inSessionMode)
             },
+            onQuestionModeChanged: { [weak self] inQuestionMode in
+                self?.isInQuestionMode = inQuestionMode
+                self?.applyModeWidth()
+            },
+            onTranslateModeChanged: { [weak self] inTranslateMode in
+                self?.isInTranslateMode = inTranslateMode
+                self?.applyModeWidth()
+                self?.updateKeyFocus()
+            },
             hoverInside: hoverInside.eraseToAnyPublisher(),
+            hasNotch: screenHasNotch.eraseToAnyPublisher(),
             onPeekChanged: { [weak self] lines in
                 // 仅更新交互区域高度，绝不在这里 setFrame。
                 self?.visibleCollapsedHeight = 42 + CGFloat(lines) * 26
@@ -142,6 +156,11 @@ final class NotchPanelController: NSObject {
         context1MItem.target = self
         context1MItem.state = UserDefaults.standard.bool(forKey: ClaudeStatusProvider.context1MKey) ? .on : .off
         menu.addItem(context1MItem)
+        // 5 小时 / 7 天额度与实时上下文靠 statusline 桥；关掉即还原原来的 statusLine。
+        let usageItem = NSMenuItem(title: "用量额度（桥接 statusline）", action: #selector(toggleUsageBridge), keyEquivalent: "")
+        usageItem.target = self
+        usageItem.state = UserDefaults.standard.bool(forKey: UsageProvider.bridgeEnabledKey) ? .on : .off
+        menu.addItem(usageItem)
         menu.addItem(.separator())
 
         // 展开态玻璃质感：暗色玻璃 / 明亮 Liquid Glass 切换。
@@ -237,6 +256,15 @@ final class NotchPanelController: NSObject {
         let key = ClaudeStatusProvider.context1MKey
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: key), forKey: key)
         (panel.contentView as? NotchHostingView)?.menu = contextMenu()
+    }
+
+    @objc private func toggleUsageBridge() {
+        let enable = !UserDefaults.standard.bool(forKey: UsageProvider.bridgeEnabledKey)
+        StatuslineBridge.setEnabled(enable) { [weak self] ok, message in
+            guard let self else { return }
+            (self.panel.contentView as? NotchHostingView)?.menu = self.contextMenu()
+            if !ok { self.presentHookResult(ok: false, message: message) }
+        }
     }
 
     @objc private func selectResumeTerminal(_ sender: NSMenuItem) {
@@ -369,7 +397,12 @@ final class NotchPanelController: NSObject {
             self?.updateMouseIgnoring()
             return event
         })
-        mouseMonitors = [global, local].compactMap { $0 }
+        // 翻译模式像弹出框：点到别的 app 就收起（全局监视器只收得到其它 app 里的点击）。
+        let outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
+            guard let self, self.isInTranslateMode else { return }
+            NotificationCenter.default.post(name: .notchCollapseRequested, object: nil)
+        })
+        mouseMonitors = [global, local, outside].compactMap { $0 }
     }
 
     private func updateMouseIgnoring() {
@@ -403,6 +436,11 @@ final class NotchPanelController: NSObject {
 
     private func position(size: NSSize) {
         panel.setFrame(frameFor(size: size), display: true)
+        // 刘海屏的顶部安全区 > 0；外接显示器 / 无刘海机型为 0。
+        let hasNotch = screenForPanel().safeAreaInsets.top > 0
+        if screenHasNotch.value != hasNotch {
+            screenHasNotch.send(hasNotch)
+        }
     }
 
     private func frameFor(size: NSSize) -> NSRect {
@@ -423,16 +461,25 @@ final class NotchPanelController: NSObject {
     }
 
     private func updateExpandedWidth(for count: Int) {
-        guard !isInAddMode && !isInSessionMode else { return }
-        let newWidth = Self.calculateWidth(for: count)
-        guard newWidth != expandedWidth else { return }
-        expandedWidth = newWidth
-        applyExpandedWidth()
+        applyModeWidth(widgetCount: count)
     }
 
     private func handleAddModeChange(_ inAddMode: Bool) {
         isInAddMode = inAddMode
-        let targetWidth = inAddMode ? Self.calculateWidth(for: 3) : Self.calculateWidth(for: UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.count ?? 4)
+        applyModeWidth()
+    }
+
+    // 各模式的面板宽度：会话管理 / 提问钉 5 格（列表、选项卡片要横向空间），组件管理 3 格，平时跟组件数。
+    private func applyModeWidth(widgetCount: Int? = nil) {
+        let units: Int
+        if isInSessionMode || isInQuestionMode || isInTranslateMode {
+            units = 5
+        } else if isInAddMode {
+            units = 3
+        } else {
+            units = widgetCount ?? UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.count ?? 4
+        }
+        let targetWidth = Self.calculateWidth(for: units)
         guard targetWidth != expandedWidth else { return }
         expandedWidth = targetWidth
         applyExpandedWidth()
@@ -440,17 +487,16 @@ final class NotchPanelController: NSObject {
 
     private func handleSessionModeChange(_ inSessionMode: Bool) {
         isInSessionMode = inSessionMode
-        // 宽度钉到 5 格：分组列表 + 搜索框需要横向空间。
-        let targetWidth = inSessionMode
-            ? Self.calculateWidth(for: 5)
-            : Self.calculateWidth(for: UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.count ?? 4)
-        if targetWidth != expandedWidth {
-            expandedWidth = targetWidth
-            applyExpandedWidth()
-        }
+        applyModeWidth()
+        updateKeyFocus()
+    }
 
+    // 需要键盘的模式（会话搜索 / 翻译输入）期间允许面板成为 key，退出时把键盘还给原 app。
+    private func updateKeyFocus() {
         guard let keyable = panel as? KeyablePanel else { return }
-        if inSessionMode {
+        let wantsKey = isInSessionMode || isInTranslateMode
+        guard wantsKey != keyable.allowsKeyFocus || (wantsKey && !keyable.isKeyWindow) else { return }
+        if wantsKey {
             keyable.allowsKeyFocus = true
             // 下一 runloop 再 makeKey，避开 SwiftUI onChange 派发中改窗口状态。
             DispatchQueue.main.async { [weak self] in

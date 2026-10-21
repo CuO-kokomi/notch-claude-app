@@ -264,6 +264,8 @@ struct SessionManagerView: View {
     private func resume(_ session: SessionSummary) {
         if provider.resume(session, skipPermissions: skipPermissions) {
             resumedID = session.id
+            searchTask?.cancel()
+            NotchPanelActions.requestCollapse()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                 if resumedID == session.id { resumedID = nil }
             }
