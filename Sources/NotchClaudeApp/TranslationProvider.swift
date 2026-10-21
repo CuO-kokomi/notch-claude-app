@@ -49,6 +49,10 @@ final class TranslationProvider: ObservableObject {
     @Published var target: TranslateLanguage {
         didSet { UserDefaults.standard.set(target.rawValue, forKey: Keys.target) }
     }
+    // 手动指定原文语言；nil = 自动检测。自动检测不准时（单个外语单词等）用它兜底，记住选择。
+    @Published var sourceOverride: TranslateLanguage? {
+        didSet { UserDefaults.standard.set(sourceOverride?.rawValue, forKey: Keys.source) }
+    }
     @Published var refineEngine: RefineEngine {
         didSet { UserDefaults.standard.set(refineEngine.rawValue, forKey: Keys.refineEngine) }
     }
@@ -73,6 +77,7 @@ final class TranslationProvider: ObservableObject {
 
     enum Keys {
         static let target = "translateTarget"
+        static let source = "translateSource"
         static let refineEngine = "translateRefineEngine"
         static let claudeModel = "translateClaudeModel"
         static let autoRefine = "translateAutoRefine"
@@ -100,6 +105,7 @@ final class TranslationProvider: ObservableObject {
             Keys.openAIPreset: "deepseek",
         ])
         target = TranslateLanguage(rawValue: defaults.string(forKey: Keys.target) ?? "") ?? .zhHans
+        sourceOverride = TranslateLanguage(rawValue: defaults.string(forKey: Keys.source) ?? "")
         refineEngine = RefineEngine(rawValue: defaults.string(forKey: Keys.refineEngine) ?? "") ?? .claude
         claudeModel = defaults.string(forKey: Keys.claudeModel) ?? "haiku"
         autoRefine = defaults.bool(forKey: Keys.autoRefine)
@@ -153,7 +159,7 @@ final class TranslationProvider: ObservableObject {
             isTranslating = false
             return
         }
-        let detected = TranslateLanguage.detect(source)
+        let detected = sourceOverride ?? TranslateLanguage.detect(source)
         detectedSource = detected
         let to = detected == target ? target.alternate() : target
         effectiveTarget = to

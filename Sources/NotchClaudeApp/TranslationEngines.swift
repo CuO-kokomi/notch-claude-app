@@ -71,12 +71,48 @@ enum TranslateLanguage: String, CaseIterable, Identifiable, Codable {
     // 原文已经是目标语言时换个方向：目标是中文就译成英文，否则译成中文。
     func alternate() -> TranslateLanguage { isChinese ? .en : .zhHans }
 
+    // 先看文字系统，再看统计模型。NLLanguageRecognizer 单独用时：中英混写
+    //（"我想要git push一下"）判成英文、"你好" 判成繁体、拼错的英文（"helo"）判成西班牙语。
     static func detect(_ text: String) -> TranslateLanguage? {
+        var han = 0, kana = 0, hangul = 0, cyrillic = 0, latin = 0
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x3040...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9D: kana += 1
+            case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0xF900...0xFAFF: han += 1
+            case 0xAC00...0xD7AF, 0x1100...0x11FF, 0x3130...0x318F: hangul += 1
+            case 0x0400...0x04FF: cyrillic += 1
+            default:
+                if scalar.value < 0x250 && CharacterSet.letters.contains(scalar) { latin += 1 }
+            }
+        }
+        // 日文一定夹着假名；中文里偶尔出现一个「の」不算。
+        if kana > 0 && kana * 10 >= han { return .ja }
+        if hangul > 0 && hangul >= han { return .ko }
+        // 有汉字就是中文，夹多少英文单词都一样；简繁用系统的繁→简转换判断：转完有变化就是繁体。
+        if han > 0 {
+            let simplified = NSMutableString(string: text)
+            CFStringTransform(simplified, nil, "Hant-Hans" as CFString, false)
+            return simplified as String == text ? .zhHans : .zhHant
+        }
+        if cyrillic > latin { return .ru }
+        guard latin > 0 else { return nil }
+        return detectLatin(text)
+    }
+
+    // 拉丁字母：只在英 / 法 / 德 / 西之间选，先验偏英文。纯 ASCII（没有 é ü ñ 之类）又不够确定时
+    // 一律按英文——这种多半是拼错的英文，而不是一句法语。
+    private static func detectLatin(_ text: String) -> TranslateLanguage {
         let recognizer = NLLanguageRecognizer()
-        recognizer.languageConstraints = allCases.map { NLLanguage($0.rawValue) }
+        recognizer.languageConstraints = [.english, .french, .german, .spanish]
+        let accented = text.unicodeScalars.contains { $0.value > 0x7F && CharacterSet.letters.contains($0) }
+        recognizer.languageHints = accented
+            ? [.english: 0.4, .french: 0.2, .german: 0.2, .spanish: 0.2]
+            : [.english: 0.85, .french: 0.05, .german: 0.05, .spanish: 0.05]
         recognizer.processString(text)
-        guard let lang = recognizer.dominantLanguage else { return nil }
-        return TranslateLanguage(rawValue: lang.rawValue)
+        guard let (lang, confidence) = recognizer.languageHypotheses(withMaximum: 1).first,
+              let result = TranslateLanguage(rawValue: lang.rawValue) else { return .en }
+        if result != .en && !accented && confidence < 0.8 { return .en }
+        return result
     }
 }
 

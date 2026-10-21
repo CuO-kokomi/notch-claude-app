@@ -66,6 +66,24 @@ final class TranslationLogicTests: XCTestCase {
         XCTAssertEqual(TranslateLanguage.detect("コンテキストがいっぱいです"), .ja)
     }
 
+    // 拼写错误、中英混写、短词都不能把语言判歪。
+    func testDetectTyposAndMixedScripts() {
+        for typo in ["helo", "recieve", "teh contxt windwo", "gud morning", "sdfsdf", "pls fix ths bug"] {
+            XCTAssertEqual(TranslateLanguage.detect(typo), .en, typo)
+        }
+        XCTAssertEqual(TranslateLanguage.detect("我想要git push一下"), .zhHans)
+        XCTAssertEqual(TranslateLanguage.detect("API返回404"), .zhHans)
+        XCTAssertEqual(TranslateLanguage.detect("你好"), .zhHans)
+        XCTAssertEqual(TranslateLanguage.detect("這是繁體中文"), .zhHant)
+        XCTAssertEqual(TranslateLanguage.detect("안녕하세요"), .ko)
+        XCTAssertEqual(TranslateLanguage.detect("Привет, как дела?"), .ru)
+        XCTAssertEqual(TranslateLanguage.detect("Bonjour, je suis fatigué"), .fr)
+        XCTAssertEqual(TranslateLanguage.detect("Ich bin müde"), .de)
+        XCTAssertEqual(TranslateLanguage.detect("¿Dónde está el baño?"), .es)
+        XCTAssertEqual(TranslateLanguage.detect("hola amigo"), .es)
+        XCTAssertNil(TranslateLanguage.detect("12345"))
+    }
+
     func testSingleWord() {
         XCTAssertTrue(DictionaryLookup.isSingleWord("serendipity"))
         XCTAssertTrue(DictionaryLookup.isSingleWord("  well-known "))

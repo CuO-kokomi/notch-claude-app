@@ -89,12 +89,24 @@ struct TranslationView: View {
     // 「自动 → 目标语言」：原文语言自动检测，目标语言可切换并记住。
     private var languageMenu: some View {
         Menu {
-            ForEach(TranslateLanguage.allCases) { lang in
-                Button(action: {
-                    provider.target = lang
-                    provider.translate(allowAutoRefine: false)
-                }) {
-                    Text(lang == provider.target ? "✓ \(lang.displayName)" : lang.displayName)
+            Section("原文") {
+                Button(action: { pickSource(nil) }) {
+                    Text(provider.sourceOverride == nil ? "✓ 自动检测" : "自动检测")
+                }
+                ForEach(TranslateLanguage.allCases) { lang in
+                    Button(action: { pickSource(lang) }) {
+                        Text(lang == provider.sourceOverride ? "✓ \(lang.displayName)" : lang.displayName)
+                    }
+                }
+            }
+            Section("译成") {
+                ForEach(TranslateLanguage.allCases) { lang in
+                    Button(action: {
+                        provider.target = lang
+                        provider.translate(allowAutoRefine: false)
+                    }) {
+                        Text(lang == provider.target ? "✓ \(lang.displayName)" : lang.displayName)
+                    }
                 }
             }
         } label: {
@@ -109,10 +121,21 @@ struct TranslationView: View {
         .background(Capsule().fill(.white.opacity(0.08)))
     }
 
+    // 自动检测时标「（自动）」，用户一眼能看出是不是猜错了。
     private var languageLabel: String {
-        let source = provider.detectedSource?.displayName ?? "自动检测"
+        let source: String
+        if let manual = provider.sourceOverride {
+            source = manual.displayName
+        } else {
+            source = provider.detectedSource.map { "\($0.displayName)（自动）" } ?? "自动检测"
+        }
         let target = provider.hasResult ? provider.effectiveTarget.displayName : provider.target.displayName
         return "\(source) → \(target)"
+    }
+
+    private func pickSource(_ lang: TranslateLanguage?) {
+        provider.sourceOverride = lang
+        provider.translate(allowAutoRefine: false)
     }
 
     private func headerButton(_ symbol: String, id: String, active: Bool, action: @escaping () -> Void) -> some View {
