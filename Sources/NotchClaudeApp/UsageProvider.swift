@@ -43,7 +43,7 @@ final class UsageProvider: ObservableObject {
     @Published private(set) var fallbackStatus: FallbackStatus = .idle
 
     enum FallbackStatus: Equatable {
-        case idle, loading, failed(String)
+        case idle, loading, needsLogin, failed(String)
     }
 
     nonisolated static let bridgeEnabledKey = "usageBridgeEnabled"
@@ -58,8 +58,9 @@ final class UsageProvider: ObservableObject {
     private var timer: Timer?
     private let directory: URL
 
-    // statusline 读数超过 5 分钟没更新（只用桌面版、或终端会话都关了）时，后台跑一次
+    // statusline 读数超过 5 分钟没更新（只用桌面版、或终端会话都关了）时，展开面板才跑一次
     // `claude -p "/usage"` 兜底：官方客户端自己查额度，0 token、不调模型，约 9 秒。
+    // 不全天后台轮询：每次拉起 claude 都可能赶上令牌刷新，次数越少越稳。
     private var statusline = Snapshot()
     private var cliReading: UsageCommand.Reading?
     private var cliLastAttempt: Date?
@@ -119,12 +120,19 @@ final class UsageProvider: ObservableObject {
         }
     }
 
+    private var isPanelExpanded = false
+
+    func setPanelExpanded(_ expanded: Bool) {
+        isPanelExpanded = expanded
+        if expanded { runFallbackIfStale() }
+    }
+
     private var isWidgetActive: Bool {
         UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.contains("usage") ?? false
     }
 
     private func runFallbackIfStale() {
-        guard isWidgetActive, !cliRunning else { return }
+        guard isPanelExpanded, isWidgetActive, !cliRunning else { return }
         let now = Date()
         if let updated = rateUpdatedAt, now.timeIntervalSince(updated) < Self.fallbackInterval { return }
         if let last = cliLastAttempt, now.timeIntervalSince(last) < Self.fallbackInterval { return }
@@ -142,7 +150,7 @@ final class UsageProvider: ObservableObject {
                     self.fallbackStatus = .idle
                     self.publishRates()
                 case .failure(let error):
-                    self.fallbackStatus = .failed(error.message)
+                    self.fallbackStatus = error.needsLogin ? .needsLogin : .failed(error.message)
                 }
             }
         }
@@ -241,6 +249,7 @@ enum UsageCommand {
 
     struct Failure: Error {
         let message: String
+        var needsLogin = false
     }
 
     static let workDir = FileManager.default.homeDirectoryForCurrentUser
@@ -270,14 +279,16 @@ enum UsageCommand {
         process.standardInput = FileHandle.nullDevice
 
         guard (try? process.run()) != nil else { return .failure(Failure(message: "claude 启动失败")) }
-        let killer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: killer)
+        // 不设超时强杀：claude 可能正在轮换登录令牌，中途被杀会把终端版登出（见 ClaudeCLITranslator）。
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        killer.cancel()
 
         let text = String(data: data, encoding: .utf8) ?? ""
         if let reading = parse(text) { return .success(reading) }
+        // 没有订阅登录时 /usage 会退化成 /cost 式的费用统计。
+        if text.contains("Total cost:") || ClaudeLogin.isLoginError(text) {
+            return .failure(Failure(message: ClaudeLogin.hint, needsLogin: true))
+        }
         let firstLine = text.split(separator: "\n").first.map(String.init) ?? "没有输出"
         return .failure(Failure(message: String(firstLine.prefix(40))))
     }

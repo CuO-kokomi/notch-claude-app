@@ -2,7 +2,7 @@ import SwiftUI
 
 // 「用量」组件：5 小时 / 7 天额度两个环 + 当前会话上下文。
 // 数据来自 statusline 桥（终端里的 Claude Code 每次刷新状态栏都会更新），
-// 读数旧了就由 UsageProvider 后台跑 `claude -p "/usage"` 兜底。
+// 读数旧了，展开面板时由 UsageProvider 后台跑 `claude -p "/usage"` 兜底。
 struct UsageWidget: View {
     @ObservedObject var usage: UsageProvider
     @ObservedObject var claude: ClaudeStatusProvider
@@ -57,6 +57,7 @@ struct UsageWidget: View {
     private var emptyText: String {
         switch usage.fallbackStatus {
         case .loading: return "正在读取用量…"
+        case .needsLogin: return "Claude Code 未登录\n终端运行 claude auth login"
         case .failed(let reason): return "读不到用量\n\(reason)"
         case .idle: return usage.bridgeEnabled ? "等待 Claude Code\n刷新状态栏" : "右键开启「用量额度」"
         }

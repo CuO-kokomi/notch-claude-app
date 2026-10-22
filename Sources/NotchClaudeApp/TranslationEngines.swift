@@ -253,9 +253,13 @@ enum ClaudeCLITranslator {
         input.fileHandleForWriting.write(Data(TranslationPrompt.user(text).utf8))
         try? input.fileHandleForWriting.close()
 
-        try await withTaskCancellationHandler {
-            var gotText = false
+        // 取消时不杀进程：claude 可能正在刷新登录令牌（一次性轮换），中途被杀新令牌就丢了，
+        // 下次启动报「OAuth session expired and could not be refreshed」、终端也被登出。
+        // 让它在后台跑完，输出丢掉。
+        var gotText = false
+        do {
             for try await line in output.fileHandleForReading.bytes.lines {
+                if Task.isCancelled { break }
                 guard let data = line.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
                 if obj["type"] as? String == "stream_event",
@@ -265,18 +269,49 @@ enum ClaudeCLITranslator {
                     gotText = true
                     await onDelta(delta)
                 } else if obj["type"] as? String == "result", obj["is_error"] as? Bool == true {
-                    throw TranslationFailure.engine((obj["result"] as? String) ?? "Claude 返回错误")
+                    throw TranslationFailure.engine(ClaudeLogin.explain((obj["result"] as? String) ?? "Claude 返回错误"))
                 }
             }
-            process.waitUntilExit()
-            if !gotText {
-                let message = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                throw TranslationFailure.engine(message.isEmpty ? "Claude 没有返回内容" : String(message.prefix(160)))
-            }
-        } onCancel: {
-            process.terminate()
+        } catch {
+            drainInBackground(process, output: output, errors: errors)
+            throw error
         }
+        if Task.isCancelled {
+            drainInBackground(process, output: output, errors: errors)
+            throw CancellationError()
+        }
+        process.waitUntilExit()
+        if !gotText {
+            let message = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw TranslationFailure.engine(message.isEmpty ? "Claude 没有返回内容" : ClaudeLogin.explain(String(message.prefix(160))))
+        }
+    }
+
+    // 不再读的管道也要读空，否则输出塞满管道缓冲区，claude 会卡在写上永远不退出。
+    private static func drainInBackground(_ process: Process, output: Pipe, errors: Pipe) {
+        DispatchQueue.global(qos: .utility).async {
+            _ = errors.fileHandleForReading.readDataToEndOfFile()
+        }
+        DispatchQueue.global(qos: .utility).async {
+            _ = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+        }
+    }
+}
+
+// Claude Code 终端版登录失效（刷新令牌作废、从没登录过）时给出能照做的提示。
+enum ClaudeLogin {
+    static let hint = "Claude Code 未登录或登录已失效，在终端运行 claude auth login"
+
+    static func isLoginError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return ["not logged in", "/login", "oauth", "failed to authenticate", "invalid api key"]
+            .contains { lower.contains($0) }
+    }
+
+    static func explain(_ message: String) -> String {
+        isLoginError(message) ? hint : message
     }
 }
 

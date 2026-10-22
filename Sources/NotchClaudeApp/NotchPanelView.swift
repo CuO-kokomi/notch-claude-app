@@ -78,6 +78,9 @@ struct NotchPanelView: View {
                 scheduleCollapse()
             }
         }
+        .onChange(of: isExpanded) { expanded in
+            widgetEnv.usage.setPanelExpanded(expanded)
+        }
         .onChange(of: widgetConfig.widgetCount) { newCount in
             onWidgetCountChanged(newCount)
         }

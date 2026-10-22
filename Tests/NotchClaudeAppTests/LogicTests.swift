@@ -55,6 +55,13 @@ final class UsageCommandTests: XCTestCase {
         XCTAssertEqual(UsageCommand.resetDate("8am (UTC)", now: now), date("2026-12-31 08:00", "UTC"))
     }
 
+    func testLoginErrorsGetActionableHint() {
+        XCTAssertEqual(ClaudeLogin.explain("Failed to authenticate: OAuth session expired and could not be refreshed"),
+                       ClaudeLogin.hint)
+        XCTAssertEqual(ClaudeLogin.explain("Not logged in · Please run /login"), ClaudeLogin.hint)
+        XCTAssertEqual(ClaudeLogin.explain("API Error: 529 Overloaded"), "API Error: 529 Overloaded")
+    }
+
     func testRejectsOtherOutput() {
         XCTAssertNil(UsageCommand.parse("Total cost:            $0.0000\nUsage: 0 input, 0 output"))
         let noReset = UsageCommand.parse("Current session: 0% used")
