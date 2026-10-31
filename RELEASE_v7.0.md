@@ -57,6 +57,7 @@ Claude 调用 AskUserQuestion 时，展开面板直接变成题目 + 选项卡�
 - **Claude 精翻报 403 Request not allowed**：从 GUI 启动的 claude 拿不到 shell 里配的代理，国内直连被拒。现在拉起前补上登录 shell 的代理 / `ANTHROPIC_*` / `CLAUDE_*` 变量，取不到用系统代理兜底。
 - **中文输入法在翻译框里按回车上屏英文变空行**：SwiftUI TextEditor 刷新时会冲掉输入法正在组的字，换成组字期间不回写的原生输入框。
 - **精翻 / 用量偶发把终端版 Claude Code 登出**（报「OAuth session expired and could not be refreshed」）：Claude Code 的登录令牌是一次性轮换的，取消精翻时灵动岛会杀掉正在跑的 claude，若它正好在刷新令牌，新令牌没存下、旧令牌已作废，终端版就被登出。现在取消只丢弃输出、让进程在后台跑完，`/usage` 也不再超时强杀，并且只在展开面板时才跑；登录失效时精翻和用量卡都直接提示「在终端运行 `claude auth login`」。
+- **精翻偶发报「没找到 claude 命令」**：只在启动时找一次 claude 并一直记着结果，启动时恰好没找到（比如 Claude Code 正在升级）就会一直报错到重启 App。现在每次使用都确认路径有效，失效或没找到就重新查找。
 - **授权每次构建后失效**：`build.sh` 检测到钥匙串里有自签名代码签名证书（「NotchClaude Dev」/「NotchClaudeDev」或 `NOTCH_SIGN_ID`）就用它签名，辅助功能 / 屏幕录制 / 自动化授权跨构建保留；没有证书时退回 ad-hoc 并提示。
 
 ## 工程

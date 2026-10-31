@@ -199,8 +199,13 @@ enum ClaudeCLITranslator {
     static let workDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-code-notch/translate")
 
+    // 每次用都确认一下路径还有效：Claude Code 升级时会短暂没有可执行文件，也可能换安装位置，
+    // 只查一次的话，启动时恰好没找到就会一直报「没找到 claude」直到重启 App。
+    private static let locator = ExecutableLocator { locateExecutable() }
+    static var executable: String? { locator.path }
+
     // GUI app 的 PATH 很窄，按常见安装位置找 claude，找不到再问登录 shell。
-    static let executable: String? = {
+    private static func locateExecutable() -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let candidates = [
             "\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
@@ -218,7 +223,7 @@ enum ClaudeCLITranslator {
         let path = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return path.isEmpty ? nil : path
-    }()
+    }
 
     // 流式输出：stream-json 的 text_delta 逐段回调。
     // 关 hook（否则刘海、Otty 都会多出一个会话）、不落会话记录、不给工具、不加载 MCP 和用户设置（启动快）。
@@ -297,6 +302,25 @@ enum ClaudeCLITranslator {
             _ = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
         }
+    }
+}
+
+// 记住上次找到的路径；路径失效或之前没找到时重新查找。
+final class ExecutableLocator: @unchecked Sendable {
+    private let lock = NSLock()
+    private let locate: () -> String?
+    private var cached: String?
+
+    init(locate: @escaping () -> String?) {
+        self.locate = locate
+    }
+
+    var path: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached, FileManager.default.isExecutableFile(atPath: cached) { return cached }
+        cached = locate()
+        return cached
     }
 }
 

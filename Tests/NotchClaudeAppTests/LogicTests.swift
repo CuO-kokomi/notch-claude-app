@@ -70,6 +70,33 @@ final class UsageCommandTests: XCTestCase {
     }
 }
 
+final class ExecutableLocatorTests: XCTestCase {
+    // 启动时恰好没有（升级中）、后来装好了、再被换掉，都要跟得上，不能一直记着旧结果。
+    func testFollowsInstallChanges() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = dir.appendingPathComponent("first").path
+        let second = dir.appendingPathComponent("second").path
+        let locator = ExecutableLocator {
+            [first, second].first { FileManager.default.isExecutableFile(atPath: $0) }
+        }
+        let install: (String) -> Void = {
+            FileManager.default.createFile(atPath: $0, contents: Data(), attributes: [.posixPermissions: 0o755])
+        }
+
+        XCTAssertNil(locator.path)
+        install(first)
+        XCTAssertEqual(locator.path, first)
+        install(second)
+        XCTAssertEqual(locator.path, first)
+        try FileManager.default.removeItem(atPath: first)
+        XCTAssertEqual(locator.path, second)
+        try FileManager.default.removeItem(atPath: second)
+        XCTAssertNil(locator.path)
+    }
+}
+
 final class StatusLogicTests: XCTestCase {
     func testPriorityOrder() {
         let ordered: [ClaudeStatus] = [.allow, .question, .error, .running, .compacting, .thinking, .waiting, .idle, .disconnected]
