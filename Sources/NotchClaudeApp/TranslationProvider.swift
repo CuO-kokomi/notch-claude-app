@@ -258,7 +258,12 @@ final class TranslationProvider: ObservableObject {
         dictionaryEntry = DictionaryLookup.isSingleWord(record.source) ? DictionaryLookup.define(record.source) : nil
     }
 
-    func languagePackReady() {
+    func languagePackFinished(error: Error?) {
+        if let error {
+            // 留着下载按钮，告诉用户没装上，而不是重新翻译后又弹回同一条提示。
+            errorText = "语言包没有下载成功（\(error.localizedDescription)），可以到「系统设置 → 通用 → 语言与地区 → 翻译语言」手动下载"
+            return
+        }
         needsLanguageDownload = false
         translate()
     }

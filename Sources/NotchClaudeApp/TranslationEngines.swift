@@ -117,14 +117,15 @@ enum TranslateLanguage: String, CaseIterable, Identifiable, Codable {
 }
 
 enum TranslationFailure: LocalizedError {
-    case needsLanguageDownload
+    case needsLanguageDownload(from: TranslateLanguage, to: TranslateLanguage)
     case unsupportedPair
     case unavailable(String)
     case engine(String)
 
     var errorDescription: String? {
         switch self {
-        case .needsLanguageDownload: "需要先下载系统翻译语言包"
+        case .needsLanguageDownload(let from, let to):
+            "系统翻译还没装「\(from.displayName) → \(to.displayName)」语言包（语言包按语言对安装）"
         case .unsupportedPair: "系统翻译不支持这对语言"
         case .unavailable(let why): why
         case .engine(let message): message
@@ -173,23 +174,35 @@ enum AppleTranslator {
     static func translate(_ text: String, from source: TranslateLanguage, to target: TranslateLanguage) async throws -> String {
         #if canImport(Translation)
         if #available(macOS 26.0, *) {
-            let from = Locale.Language(identifier: source.rawValue)
             let to = Locale.Language(identifier: target.rawValue)
-            switch await LanguageAvailability().status(from: from, to: to) {
-            case .installed: break
-            case .supported: throw TranslationFailure.needsLanguageDownload
-            case .unsupported: throw TranslationFailure.unsupportedPair
-            @unknown default: break
+            var needsDownload = false
+            for candidate in sourceCandidates(for: source, target: target) {
+                let from = Locale.Language(identifier: candidate.rawValue)
+                switch await LanguageAvailability().status(from: from, to: to) {
+                case .installed:
+                    let session = TranslationSession(installedSource: from, target: to)
+                    do {
+                        return try await session.translate(text).targetText
+                    } catch TranslationError.notInstalled {
+                        needsDownload = true
+                    }
+                case .supported: needsDownload = true
+                case .unsupported: break
+                @unknown default: break
+                }
             }
-            let session = TranslationSession(installedSource: from, target: to)
-            do {
-                return try await session.translate(text).targetText
-            } catch TranslationError.notInstalled {
-                throw TranslationFailure.needsLanguageDownload
-            }
+            throw needsDownload
+                ? TranslationFailure.needsLanguageDownload(from: source, to: target)
+                : TranslationFailure.unsupportedPair
         }
         #endif
         throw TranslationFailure.unavailable("系统翻译需要 macOS 26 或更新版本")
+    }
+
+    // 只夹了一个「於」也会判成繁体，但繁体语言包通常没装；实测简体语言包能翻繁体原文，
+    // 所以繁体原文没有专用语言包时借用简体的。
+    static func sourceCandidates(for source: TranslateLanguage, target: TranslateLanguage) -> [TranslateLanguage] {
+        (source == .zhHant ? [.zhHant, .zhHans] : [source]).filter { $0 != target }
     }
 }
 

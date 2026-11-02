@@ -163,6 +163,18 @@ final class TranslationLogicTests: XCTestCase {
         XCTAssertNil(TranslateLanguage.detect("12345"))
     }
 
+    func testTraditionalSourceBorrowsSimplifiedPack() {
+        XCTAssertEqual(AppleTranslator.sourceCandidates(for: .zhHant, target: .en), [.zhHant, .zhHans])
+        XCTAssertEqual(AppleTranslator.sourceCandidates(for: .zhHant, target: .zhHans), [.zhHant])
+        XCTAssertEqual(AppleTranslator.sourceCandidates(for: .ja, target: .zhHans), [.ja])
+    }
+
+    func testMissingPackNamesThePair() {
+        let message = TranslationFailure.needsLanguageDownload(from: .ja, to: .zhHans).localizedDescription
+        XCTAssertTrue(message.contains(TranslateLanguage.ja.displayName))
+        XCTAssertTrue(message.contains(TranslateLanguage.zhHans.displayName))
+    }
+
     func testSingleWord() {
         XCTAssertTrue(DictionaryLookup.isSingleWord("serendipity"))
         XCTAssertTrue(DictionaryLookup.isSingleWord("  well-known "))

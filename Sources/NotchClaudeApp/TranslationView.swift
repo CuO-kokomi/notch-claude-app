@@ -41,9 +41,9 @@ struct TranslationView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .modifier(LanguagePackDownloader(pair: downloadPair) {
+        .modifier(LanguagePackDownloader(pair: downloadPair) { error in
             downloadPair = nil
-            provider.languagePackReady()
+            provider.languagePackFinished(error: error)
         })
         .onAppear {
             if focusInputOnAppear { focusToken += 1 }
@@ -542,7 +542,7 @@ struct LanguagePair: Equatable {
 
 private struct LanguagePackDownloader: ViewModifier {
     let pair: LanguagePair?
-    let onDone: () -> Void
+    let onDone: (Error?) -> Void
 
     func body(content: Content) -> some View {
         #if canImport(Translation)
@@ -561,14 +561,20 @@ private struct LanguagePackDownloader: ViewModifier {
 @available(macOS 15.0, *)
 private struct DownloaderImpl: ViewModifier {
     let pair: LanguagePair?
-    let onDone: () -> Void
+    let onDone: (Error?) -> Void
     @State private var configuration: TranslationSession.Configuration?
 
     func body(content: Content) -> some View {
         content
             .translationTask(configuration) { session in
-                try? await session.prepareTranslation()
-                await MainActor.run { onDone() }
+                var failure: Error?
+                do {
+                    try await session.prepareTranslation()
+                } catch {
+                    failure = error
+                }
+                let result = failure
+                await MainActor.run { onDone(result) }
             }
             .onChange(of: pair) { newPair in
                 configuration = newPair.map {
