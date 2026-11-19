@@ -45,6 +45,9 @@ struct TranslationView: View {
             downloadPair = nil
             provider.languagePackFinished(error: error)
         })
+        .onChange(of: provider.downloadRequest) { request in
+            if let request { downloadPair = request }
+        }
         .onAppear {
             if focusInputOnAppear { focusToken += 1 }
         }
@@ -246,18 +249,6 @@ struct TranslationView: View {
                 }
             }
         }
-        if let entry = provider.dictionaryEntry {
-            VStack(alignment: .leading, spacing: 3) {
-                Label("词典", systemImage: "book.closed.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.5))
-                Text(entry)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .textSelection(.enabled)
-                    .lineLimit(6)
-            }
-        }
         if let error = provider.errorText {
             Text(error)
                 .font(.system(size: 11, weight: .medium))
@@ -271,6 +262,18 @@ struct TranslationView: View {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension")!)
                     }
                 }
+            }
+        }
+        if let entry = provider.dictionaryEntry {
+            VStack(alignment: .leading, spacing: 3) {
+                Label("词典", systemImage: "book.closed.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.5))
+                Text(entry)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .textSelection(.enabled)
+                    .lineLimit(6)
             }
         }
         if !provider.hasResult && !provider.isTranslating && !provider.isRefining && provider.errorText == nil {

@@ -40,6 +40,9 @@ final class TranslationProvider: ObservableObject {
     @Published private(set) var isRefining = false
     @Published private(set) var errorText: String?
     @Published private(set) var needsLanguageDownload = false
+    @Published private(set) var downloadRequest: LanguagePair?
+    private var autoPrepared = false
+    private var retryingAfterDownload = false
     @Published private(set) var dictionaryEntry: String?
     @Published private(set) var history: [TranslationRecord] = []
     // 卡片上展示的最近一条（复制即译 / 任意入口的最新结果）。
@@ -154,6 +157,7 @@ final class TranslationProvider: ObservableObject {
         result = ""
         errorText = nil
         needsLanguageDownload = false
+        if retryingAfterDownload { retryingAfterDownload = false } else { autoPrepared = false }
         dictionaryEntry = nil
         guard !source.isEmpty else {
             isTranslating = false
@@ -185,6 +189,13 @@ final class TranslationProvider: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 self.isTranslating = false
                 if case TranslationFailure.needsLanguageDownload = error {
+                    if !self.autoPrepared {
+                        // 系统翻译首次会话常报「语言包未安装」，准备一次会话后重试即可（等同点「下载语言包」）。
+                        self.autoPrepared = true
+                        self.isTranslating = true
+                        self.downloadRequest = LanguagePair(source: detected ?? .en, target: to)
+                        return
+                    }
                     self.needsLanguageDownload = true
                 }
                 self.errorText = error.localizedDescription
@@ -259,12 +270,16 @@ final class TranslationProvider: ObservableObject {
     }
 
     func languagePackFinished(error: Error?) {
+        downloadRequest = nil
         if let error {
+            isTranslating = false
+            needsLanguageDownload = true
             // 留着下载按钮，告诉用户没装上，而不是重新翻译后又弹回同一条提示。
             errorText = "语言包没有下载成功（\(error.localizedDescription)），可以到「系统设置 → 通用 → 语言与地区 → 翻译语言」手动下载"
             return
         }
         needsLanguageDownload = false
+        retryingAfterDownload = true
         translate()
     }
 
