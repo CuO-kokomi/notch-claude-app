@@ -49,18 +49,27 @@ struct ClaudeStatusWidget: View {
         WidgetCard(title: cardTitle, titleAlignment: titleAlignment) {
             if let request = permissions.pending.first {
                 permissionContent(request)
-            } else if claude.sessions.count >= 2 {
-                sessionListContent
-            } else if let session = claude.sessions.first {
-                Button(action: { focus(session.id) }) {
-                    singleSessionContent
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { hoveredID = $0 ? session.id : nil }
             } else {
-                singleSessionContent
+                VStack(alignment: .leading, spacing: 6) {
+                    Group {
+                        if claude.sessions.count >= 2 {
+                            sessionListContent
+                        } else if let session = claude.sessions.first {
+                            Button(action: { focus(session.id) }) {
+                                singleSessionContent(session: session)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hoveredID = $0 ? session.id : nil }
+                        } else {
+                            singleSessionContent(session: nil)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                    agentFilterBar
+                }
             }
         }
         .animation(.easeOut(duration: 0.12), value: hoveredID)
@@ -70,12 +79,95 @@ struct ClaudeStatusWidget: View {
         if onFocusSession(id) { NotchPanelActions.requestCollapse(after: 0.1) }
     }
 
-    // 上下文用量直接挂在标题上：Claude · 上下文 23%。
-    // 优先用 statusline 给的实时官方百分比，没有桥数据时退回任务结束时的 transcript 推算。
+    // 上下文用量直接挂在标题上：Claude / Codex / AGY · 上下文 23%。
     private var cardTitle: String {
+        let baseTitle: String
+        if let filter = claude.agentFilter {
+            baseTitle = filter.shortName
+        } else if claude.sessions.count >= 2 {
+            let distinctAgents = Set(claude.sessions.map(\.agent))
+            baseTitle = distinctAgents.count > 1 ? "AI 状态" : (claude.sessions.first?.agent.shortName ?? "Claude")
+        } else {
+            baseTitle = claude.sessions.first?.agent.shortName ?? "Claude"
+        }
+
         guard let session = claude.sessions.first,
-              let percent = usage.contextPercent(for: session.id) ?? session.contextPercent else { return "Claude" }
-        return "Claude · 上下文 \(percent)%"
+              let percent = contextPercent(for: session) else { return baseTitle }
+        return "\(baseTitle) · 上下文 \(percent)%"
+    }
+
+    private func contextPercent(for session: ClaudeSession) -> Int? {
+        switch session.agent {
+        case .claude:
+            return usage.contextPercent(for: session.id) ?? session.contextPercent
+        case .codex:
+            return session.contextPercent ?? usage.codexQuota?.contextPercent
+        case .antigravity:
+            return session.contextPercent ?? usage.antigravityQuota?.contextPercent
+        }
+    }
+
+    // MARK: - 紧凑型 Agent 筛选条（全部 / Claude / Codex / AGY）
+
+    private var agentFilterBar: some View {
+        HStack(spacing: 3) {
+            agentFilterPill(label: "全部", agent: nil, tint: .white)
+            ForEach(AIAgentKind.allCases) { agent in
+                agentFilterPill(label: agent.shortName, agent: agent, tint: agent.tint)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func agentFilterPill(label: String, agent: AIAgentKind?, tint: Color) -> some View {
+        let selected = claude.agentFilter == agent
+        let hasLive: Bool = {
+            guard let agent else { return !claude.allSessions.isEmpty }
+            return claude.hasActiveSession(for: agent)
+        }()
+        return Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                claude.agentFilter = agent
+            }
+        } label: {
+            HStack(spacing: 2) {
+                if let agent, hasLive {
+                    Circle()
+                        .fill(agent.tint)
+                        .frame(width: 4, height: 4)
+                }
+                Text(label)
+                    .font(.system(size: 8.5, weight: selected ? .bold : .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+            }
+            .foregroundStyle(selected ? .white : .white.opacity(hasLive ? 0.68 : 0.42))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2.5)
+            .frame(maxWidth: .infinity)
+            .background(
+                Capsule()
+                    .fill(selected ? tint.opacity(agent == nil ? 0.22 : 0.34) : .white.opacity(0.06))
+            )
+            .overlay(
+                Capsule()
+                    .stroke(selected ? tint.opacity(0.55) : .clear, lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func agentBadge(_ agent: AIAgentKind, size: CGFloat = 14) -> some View {
+        ZStack {
+            Circle()
+                .fill(agent.tint)
+            Circle()
+                .stroke(.black.opacity(0.65), lineWidth: 1)
+            Text(agent.badgeLetter)
+                .font(.system(size: size * 0.62, weight: .black, design: .rounded))
+                .foregroundStyle(.black.opacity(0.85))
+        }
+        .frame(width: size, height: size)
     }
 
     // MARK: - 权限审批
@@ -140,33 +232,41 @@ struct ClaudeStatusWidget: View {
 
     // MARK: - 单会话
 
-    private var singleSessionContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                ClaudeStatusIcon(status: claude.status, compact: false)
-                    .frame(width: 42, height: 42)
-                VStack(alignment: .leading, spacing: 3) {
+    private func singleSessionContent(session: ClaudeSession?) -> some View {
+        let activeAgent = session?.agent ?? claude.agentFilter ?? claude.dominantAgent
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ZStack(alignment: .bottomTrailing) {
+                    ClaudeStatusIcon(status: claude.status, compact: false)
+                        .frame(width: 36, height: 36)
+                    if session != nil || claude.agentFilter != nil {
+                        agentBadge(activeAgent, size: 14)
+                            .offset(x: 2, y: 2)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
                     Text(claude.status.displayText)
-                        .font(.system(size: 17, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
-                    Text(secondaryText)
-                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                    Text(secondaryText(agent: activeAgent))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.white.opacity(0.56))
                         .lineLimit(2)
                 }
             }
-            // 任务交回时展示 Claude 最后一条回复的摘要，"走开即用"看一眼结果；出错时这里是错误原因。
+            // 任务交回时展示最后一条回复摘要，"走开即用"看一眼结果；出错时这里是错误原因。
             if claude.status == .waiting || claude.status == .error,
-               let result = claude.sessions.first?.lastResult {
+               let result = session?.lastResult {
                 Text(result)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.78))
                     .lineLimit(2)
                     .truncationMode(.tail)
             }
             // 悬停时提示可点：整张卡片点一下就跳回这个会话的终端。
-            Text(hoveredID != nil ? "点击跳到终端 ↗" : claude.status.actionText)
-                .font(.system(size: 11, weight: .semibold))
+            Text(hoveredID != nil ? "点击跳到终端 ↗" : actionText(agent: activeAgent))
+                .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(hoveredID != nil ? .white.opacity(0.85) : claude.status.color)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -174,8 +274,16 @@ struct ClaudeStatusWidget: View {
     }
 
     // 运行中显示当前工具与目标（如 Edit · App.swift · 12s），等你回答时显示问题，否则显示状态说明。
-    private var secondaryText: String {
-        var line = claude.status.description
+    private func secondaryText(agent: AIAgentKind) -> String {
+        var line: String
+        switch claude.status {
+        case .disconnected:
+            line = "\(claude.agentFilter?.displayName ?? "AI Agent") 未运行或无最近状态"
+        case .idle:
+            line = "\(agent.displayName) 当前空闲"
+        default:
+            line = claude.status.description
+        }
         if let detail = claude.detail, !detail.isEmpty {
             if claude.status == .running {
                 line = detail
@@ -195,23 +303,31 @@ struct ClaudeStatusWidget: View {
         return line
     }
 
+    private func actionText(agent: AIAgentKind) -> String {
+        if claude.status == .disconnected {
+            return "启动 \(claude.agentFilter?.shortName ?? "Agent") 后自动更新"
+        }
+        return claude.status.actionText
+    }
+
     // MARK: - 多会话列表
 
     private var sessionListContent: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 5) {
             ForEach(claude.sessions.prefix(3)) { session in
                 Button(action: { focus(session.id) }) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 5) {
                         Circle()
                             .fill(session.status.color)
-                            .frame(width: 9, height: 9)
+                            .frame(width: 7, height: 7)
+                        agentBadge(session.agent, size: 13)
                         Text(session.projectName ?? String(session.id.prefix(8)))
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.92))
                             .lineLimit(1)
-                        Spacer(minLength: 6)
+                        Spacer(minLength: 4)
                         Text(hoveredID == session.id ? "跳到终端 ↗" : sessionRowText(session))
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(hoveredID == session.id ? .white.opacity(0.85) : session.status.color)
                             .lineLimit(1)
                     }
@@ -228,7 +344,7 @@ struct ClaudeStatusWidget: View {
             }
             if claude.sessions.count > 3 {
                 Text("+\(claude.sessions.count - 3) 个会话")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.white.opacity(0.45))
             }
         }

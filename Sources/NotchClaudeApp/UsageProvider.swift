@@ -32,8 +32,8 @@ struct LiveContext: Equatable {
     var updatedAt: Date
 }
 
-// 读 statusline 桥（install-statusline.sh）存下的每会话 stdin 快照：
-// 账号级额度取最新的一份，上下文按会话分别给。
+// 读 statusline 桥（install-statusline.sh）存下的每会话 stdin 快照，
+// 并聚合 Codex（被动 rollout + 可选 wham/usage）与 Antigravity（被动 agy statusline）额度。
 @MainActor
 final class UsageProvider: ObservableObject {
     @Published private(set) var fiveHour: RateWindow?
@@ -42,11 +42,35 @@ final class UsageProvider: ObservableObject {
     @Published private(set) var contexts: [String: LiveContext] = [:]
     @Published private(set) var fallbackStatus: FallbackStatus = .idle
 
+    // 多 Agent 额度状态与切换
+    @Published var selectedAgent: AIAgentKind {
+        didSet {
+            UserDefaults.standard.set(selectedAgent.rawValue, forKey: Self.selectedAgentKey)
+            if selectedAgent == .codex {
+                runCodexOnlineIfNeeded(force: false)
+            }
+        }
+    }
+    @Published private(set) var codexQuota: AgentQuotaSnapshot?
+    @Published private(set) var antigravityQuota: AgentQuotaSnapshot?
+    @Published var codexOnlineRefreshEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(codexOnlineRefreshEnabled, forKey: Self.codexOnlineRefreshKey)
+            if codexOnlineRefreshEnabled {
+                runCodexOnlineIfNeeded(force: true)
+            }
+        }
+    }
+    @Published private(set) var codexStatusNote: String?
+    @Published private(set) var codexRefreshing = false
+
     enum FallbackStatus: Equatable {
         case idle, loading, needsLogin, failed(String)
     }
 
     nonisolated static let bridgeEnabledKey = "usageBridgeEnabled"
+    nonisolated static let selectedAgentKey = "usageSelectedAgent"
+    nonisolated static let codexOnlineRefreshKey = "usageCodexOnlineRefresh"
     nonisolated static let dir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-code-notch/statusline")
 
@@ -67,8 +91,18 @@ final class UsageProvider: ObservableObject {
     private var cliRunning = false
     private static let fallbackInterval: TimeInterval = 300
 
+    // 多 Agent 被动扫描节流与在线缓存
+    private var codexRolloutQuota: AgentQuotaSnapshot?
+    private var codexOnlineQuota: AgentQuotaSnapshot?
+    private var lastCodexRolloutScan: Date = .distantPast
+    private var codexOnlineLastAttempt: Date?
+    private static let codexRolloutInterval: TimeInterval = 10
+
     init(directory: URL = UsageProvider.dir) {
         self.directory = directory
+        let savedAgent = UserDefaults.standard.string(forKey: Self.selectedAgentKey)
+        self.selectedAgent = AIAgentKind(looseRawValue: savedAgent) ?? .claude
+        self.codexOnlineRefreshEnabled = UserDefaults.standard.bool(forKey: Self.codexOnlineRefreshKey)
         // 不在 init 里做 IO：lazy provider 首次被 SwiftUI 访问时可能正处在视图图更新中。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             self?.refresh()
@@ -84,11 +118,59 @@ final class UsageProvider: ObservableObject {
         contexts[sessionID]?.percent
     }
 
+    // 判断某个 Agent 是否有有效额度数据（用于在切换条上展示小圆点提示）。
+    func hasFreshQuota(for agent: AIAgentKind) -> Bool {
+        switch agent {
+        case .claude:
+            return fiveHour != nil || sevenDay != nil
+        case .codex:
+            return codexQuota?.hasRates ?? false
+        case .antigravity:
+            return antigravityQuota?.hasRates ?? false
+        }
+    }
+
+    // 手动刷新当前选中的 Agent（被动立即重扫 + Claude `/usage` 或 Codex `wham/usage`）。
+    func refreshSelectedAgentNow() {
+        switch selectedAgent {
+        case .claude:
+            refresh(forceCodexRollout: false)
+            runClaudeFallback(force: true)
+        case .codex:
+            refresh(forceCodexRollout: true)
+            runCodexOnlineIfNeeded(force: true, bypassToggle: true)
+        case .antigravity:
+            refresh(forceCodexRollout: false)
+        }
+    }
+
     func refresh() {
+        refresh(forceCodexRollout: false)
+    }
+
+    private func refresh(forceCodexRollout: Bool) {
         let directory = directory
+        let now = Date()
+        let shouldScanCodex = forceCodexRollout || now.timeIntervalSince(lastCodexRolloutScan) >= Self.codexRolloutInterval
+        if shouldScanCodex {
+            lastCodexRolloutScan = now
+        }
         Task.detached(priority: .utility) {
             let snapshot = Self.scan(directory)
-            await MainActor.run { [weak self] in self?.apply(snapshot) }
+            let agy = AntigravityQuotaReader.readFromStatusline()
+            let codex: AgentQuotaSnapshot? = shouldScanCodex ? CodexQuotaReader.readFromRollouts() : nil
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.apply(snapshot)
+                if self.antigravityQuota != agy {
+                    self.antigravityQuota = agy
+                }
+                if shouldScanCodex {
+                    self.codexRolloutQuota = codex
+                    self.publishCodexQuota()
+                }
+                self.runCodexOnlineIfNeeded(force: false)
+            }
         }
     }
 
@@ -97,6 +179,41 @@ final class UsageProvider: ObservableObject {
         publishRates()
         if contexts != snapshot.contexts { contexts = snapshot.contexts }
         runFallbackIfStale()
+    }
+
+    // 合并 Codex 被动 rollout 与在线 wham/usage 两份来源，取较新的一份并保留上下文/模型元数据。
+    private func publishCodexQuota() {
+        let passive = codexRolloutQuota
+        let online = codexOnlineQuota
+
+        var merged: AgentQuotaSnapshot?
+        switch (passive, online) {
+        case (nil, nil):
+            merged = nil
+        case let (p?, nil):
+            merged = p
+        case let (nil, o?):
+            merged = o
+        case let (p?, o?):
+            if o.hasRates && (!p.hasRates || o.updatedAt >= p.updatedAt) {
+                var combined = o
+                if combined.contextPercent == nil { combined.contextPercent = p.contextPercent }
+                if combined.modelName == nil { combined.modelName = p.modelName }
+                if combined.planName == nil { combined.planName = p.planName }
+                merged = combined
+            } else {
+                var combined = p
+                if combined.planName == nil { combined.planName = o.planName }
+                merged = combined
+            }
+        }
+
+        if codexQuota != merged {
+            codexQuota = merged
+        }
+        if !codexRefreshing, let note = merged?.sourceNote, codexStatusNote == nil {
+            codexStatusNote = note
+        }
     }
 
     // 两个来源取较新的一份。
@@ -124,7 +241,10 @@ final class UsageProvider: ObservableObject {
 
     func setPanelExpanded(_ expanded: Bool) {
         isPanelExpanded = expanded
-        if expanded { runFallbackIfStale() }
+        if expanded {
+            runFallbackIfStale()
+            runCodexOnlineIfNeeded(force: false)
+        }
     }
 
     private var isWidgetActive: Bool {
@@ -132,13 +252,20 @@ final class UsageProvider: ObservableObject {
     }
 
     private func runFallbackIfStale() {
-        guard isPanelExpanded, isWidgetActive, !cliRunning else { return }
-        let now = Date()
-        if let updated = rateUpdatedAt, now.timeIntervalSince(updated) < Self.fallbackInterval { return }
-        if let last = cliLastAttempt, now.timeIntervalSince(last) < Self.fallbackInterval { return }
+        runClaudeFallback(force: false)
+    }
+
+    private func runClaudeFallback(force: Bool) {
+        guard !cliRunning else { return }
+        if !force {
+            guard isPanelExpanded, isWidgetActive else { return }
+            let now = Date()
+            if let updated = rateUpdatedAt, now.timeIntervalSince(updated) < Self.fallbackInterval { return }
+            if let last = cliLastAttempt, now.timeIntervalSince(last) < Self.fallbackInterval { return }
+        }
         cliRunning = true
-        cliLastAttempt = now
-        if rateUpdatedAt == nil { fallbackStatus = .loading }
+        cliLastAttempt = Date()
+        if rateUpdatedAt == nil || force { fallbackStatus = .loading }
         Task.detached(priority: .utility) {
             let result = UsageCommand.fetch()
             await MainActor.run { [weak self] in
@@ -151,6 +278,40 @@ final class UsageProvider: ObservableObject {
                     self.publishRates()
                 case .failure(let error):
                     self.fallbackStatus = error.needsLogin ? .needsLogin : .failed(error.message)
+                }
+            }
+        }
+    }
+
+    // 仅在用户显式开启「Codex 在线刷新」或点击手动刷新按钮时才调用 wham/usage 接口。
+    private func runCodexOnlineIfNeeded(force: Bool, bypassToggle: Bool = false) {
+        guard !codexRefreshing else { return }
+        if !bypassToggle && !codexOnlineRefreshEnabled { return }
+        if !force {
+            guard isPanelExpanded, isWidgetActive, selectedAgent == .codex else { return }
+            let now = Date()
+            if let quota = codexQuota, quota.hasRates, now.timeIntervalSince(quota.updatedAt) < Self.fallbackInterval {
+                return
+            }
+            if let last = codexOnlineLastAttempt, now.timeIntervalSince(last) < Self.fallbackInterval {
+                return
+            }
+        }
+        codexRefreshing = true
+        codexOnlineLastAttempt = Date()
+        codexStatusNote = "正在在线刷新 Codex…"
+        Task.detached(priority: .utility) {
+            let result = await CodexQuotaReader.fetchFromWhamAPI()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.codexRefreshing = false
+                switch result {
+                case .success(let snapshot):
+                    self.codexOnlineQuota = snapshot
+                    self.codexStatusNote = snapshot.sourceNote
+                    self.publishCodexQuota()
+                case .failure(let error):
+                    self.codexStatusNote = error.displayMessage
                 }
             }
         }

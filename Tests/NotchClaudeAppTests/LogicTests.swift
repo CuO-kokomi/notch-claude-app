@@ -231,6 +231,76 @@ final class TranslationLogicTests: XCTestCase {
         XCTAssertEqual(session, CGSize(width: 860, height: 340))
     }
 
+    // 词典扩展：内置 237 对形近词与前缀联想。
+    func testDictionaryConfusablesAndPrefixSearch() {
+        XCTAssertGreaterThan(LocalDictionary.confusablePairs().count, 200)
+        let matches = LocalDictionary.searchPrefix("comprom", limit: 5)
+        XCTAssertTrue(matches.contains { $0.word == "compromise" })
+    }
+
+    // 生词本数据库（隔离临时库）：录词、重逢升级死磕区、SRS 评分与统计、形近差异高亮。
+    @MainActor
+    func testVocabDatabaseReEncounterAndSRS() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("notch-vocab-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = VocabDatabaseManager(userDatabaseURL: dir.appendingPathComponent("test.sqlite3"))
+
+        let (first, existed1) = db.insertOrEncounter(word: "compromise", phonetic: "", pos: "", definition: "", customNote: "note1", tags: "CET6")
+        XCTAssertFalse(existed1)
+        XCTAssertEqual(first.state, .newCaptured)
+        XCTAssertEqual(first.encounterCount, 1)
+        XCTAssertTrue(first.definition.contains("妥协"))
+
+        let (second, existed2) = db.insertOrEncounter(word: "Compromise", phonetic: "", pos: "", definition: "", customNote: "note2", tags: "CET6")
+        XCTAssertTrue(existed2)
+        XCTAssertEqual(second.state, .stubborn)
+        XCTAssertEqual(second.encounterCount, 2)
+        XCTAssertTrue(second.customNote.contains("note2"))
+
+        db.recordReview(id: second.id, rating: 4)
+        let mastered = try XCTUnwrap(db.fetchWord(by: "compromise"))
+        XCTAssertEqual(mastered.state, .mastered)
+        XCTAssertEqual(db.studyStats.todayReviews, 1)
+
+        XCTAssertTrue(VocabMorphology.areConfusable("adapt", "adopt"))
+        let diff = VocabMorphology.computeDiffSegments(word: "compliment", compareTo: "complement")
+        XCTAssertTrue(diff.contains { $0.isDifferent && $0.text == "i" })
+    }
+
+    // 多 AI 额度与状态解析：Codex rollout / wham API / Antigravity statusline。
+    func testCodexAndAntigravityParsers() throws {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let rolloutLine = #"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":42.5,"window_minutes":300,"resets_at":1760010800},"secondary":{"used_percent":18,"window_minutes":10080,"resets_at":1760500000}}}}"#
+        let parsedRollout = try XCTUnwrap(CodexQuotaReader.parseRolloutLine(rolloutLine, now: now))
+        XCTAssertEqual(parsedRollout.primary?.usedPercent ?? -1, 42.5, accuracy: 0.01)
+        XCTAssertEqual(parsedRollout.secondary?.usedPercent ?? -1, 18.0, accuracy: 0.01)
+
+        let whamJSON = Data(#"{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":35,"limit_window_seconds":18000,"reset_at":1760010800},"secondary_window":{"used_percent":12,"limit_window_seconds":604800,"reset_at":1760500000}}}"#.utf8)
+        let wham = try XCTUnwrap(CodexQuotaReader.parseWhamUsageJSON(whamJSON, now: now))
+        XCTAssertEqual(wham.planName, "Pro")
+        XCTAssertEqual(wham.primary?.usedPercent ?? -1, 35, accuracy: 0.01)
+        XCTAssertEqual(wham.secondary?.usedPercent ?? -1, 12, accuracy: 0.01)
+
+        let agyJSON = Data(#"{"conversation_id":"c1","model":{"display_name":"Gemini 4 Neon"},"context_window":{"used_percentage":27},"quota":{"gemini-5h":{"remaining_fraction":0.7,"reset_in_seconds":3600},"gemini-weekly":{"remaining_fraction":0.85,"reset_in_seconds":86400},"3p-5h":{"remaining_fraction":0.6,"reset_in_seconds":1800}}}"#.utf8)
+        let agy = try XCTUnwrap(AntigravityQuotaReader.parseStatuslineJSON(agyJSON, mtime: now))
+        XCTAssertEqual(agy.primary?.usedPercent ?? -1, 30, accuracy: 0.01)
+        XCTAssertEqual(agy.secondary?.usedPercent ?? -1, 15, accuracy: 0.01)
+        XCTAssertEqual(agy.extraPrimary?.usedPercent ?? -1, 40, accuracy: 0.01)
+        XCTAssertEqual(agy.contextPercent, 27)
+
+        let codexLines = [
+            #"{"type":"session_meta","payload":{"cwd":"/tmp/demo"}}"#,
+            #"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+            #"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"swift test\"}"}}"#,
+        ]
+        let codexSession = try XCTUnwrap(CodexRolloutStatusReader.parseRolloutStatus(lines: codexLines, sessionId: "s1", mtime: now))
+        XCTAssertEqual(codexSession.agent, .codex)
+        XCTAssertEqual(codexSession.status, .running)
+        XCTAssertEqual(codexSession.projectName, "demo")
+    }
+
     // claude -p 会注入环境上下文：即使模型带出来了也要剥掉。
     func testCleanStripsInjectedContext() {
         let raw = "<system-reminder>\n用户邮箱 a@b.c\n</system-reminder>\n\n上下文快满了。"

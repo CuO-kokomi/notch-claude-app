@@ -10,6 +10,7 @@ private let translateTint = Color.teal
 
 struct TranslationView: View {
     @ObservedObject var provider: TranslationProvider
+    @ObservedObject private var vocab = VocabDatabaseManager.shared
     let focusInputOnAppear: Bool
     let onClose: () -> Void
 
@@ -184,7 +185,7 @@ struct TranslationView: View {
                     onEscape: close,
                     onComposingChanged: { hasTyped = $0 }
                 )
-                .onChange(of: provider.input) { newValue in
+                .onChange(of: provider.input) { _, newValue in
                     hasTyped = !newValue.isEmpty
                     scheduleLiveTranslate()
                 }
@@ -294,10 +295,11 @@ struct TranslationView: View {
         }
     }
 
-    // MARK: - 词典
+    // MARK: - 词典（与生词本深度联动：重逢感知 / 一键收词 ⌘S / 同根派生点选收编）
 
     private func dictionaryBlock(_ entry: DictionaryEntry) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let existing = vocab.fetchWord(by: entry.word)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Label("词典", systemImage: "book.closed.fill")
                     .font(.system(size: 10, weight: .bold))
@@ -311,19 +313,53 @@ struct TranslationView: View {
                         .background(Capsule().fill(translateTint.opacity(0.14)))
                 }
                 Spacer()
+                Button(action: { captureToVocab(entry) }) {
+                    HStack(spacing: 3) {
+                        Image(systemName: existing == nil ? "plus.circle.fill" : "flame.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(existing == nil ? "收词" : "记重逢 ×\(existing!.encounterCount)")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundStyle(existing == nil ? translateTint : .orange)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule().fill((existing == nil ? translateTint : Color.orange).opacity(0.16))
+                    )
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("s", modifiers: .command)
+                .help(existing == nil ? "一键收入生词本 (⌘S)" : "已在生词本，点此记一次重逢并置顶复习 (⌘S)")
+
                 Button(action: { Speaker.shared.speak(entry.word, language: .en) }) {
                     Image(systemName: "speaker.wave.2.fill")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .foregroundStyle(.white.opacity(0.55))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("朗读单词")
+                .help("真人发音朗读单词")
             }
+
+            // 已在生词本中时亮出重逢状态条，读文档查到旧词一眼警觉。
+            if let existing {
+                HStack(spacing: 5) {
+                    Image(systemName: existing.state.icon)
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("已在生词本 · \(existing.state.title)（已遇 \(existing.encounterCount) 次）")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Spacer()
+                }
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.orange.opacity(0.12)))
+            }
+
             HStack(spacing: 6) {
                 Text(entry.word)
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(.white.opacity(0.92))
                     .textSelection(.enabled)
                 if !entry.phonetic.isEmpty {
                     Text(entry.phonetic)
@@ -350,20 +386,83 @@ struct TranslationView: View {
             }
             .buttonStyle(.plain)
             .help("点击复制释义")
+
             if !entry.derivatives.isEmpty {
-                Text(derivativeLine(entry.derivatives))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .lineLimit(2)
-                    .textSelection(.enabled)
+                derivativeChips(entry.derivatives)
             }
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.06)))
     }
 
-    private func derivativeLine(_ list: [DictionaryDerivative]) -> String {
-        "同根派生：" + list.map { "\($0.word) \($0.pos) \($0.def)" }.joined(separator: " · ")
+    // 同根派生升级为可点胶囊：点词直接跳查，点 + 顺手收编进生词本。
+    private func derivativeChips(_ list: [DictionaryDerivative]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Text("派生")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.42))
+                ForEach(list, id: \.word) { item in
+                    let inVocab = vocab.fetchWord(by: item.word) != nil
+                    HStack(spacing: 4) {
+                        Button(action: { provider.translate(item.word, allowAutoRefine: false) }) {
+                            HStack(spacing: 3) {
+                                Text(item.word)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                if !item.pos.isEmpty {
+                                    Text(item.pos)
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(translateTint.opacity(0.85))
+                                }
+                                Text(item.def)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.white.opacity(0.5))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击查 \(item.word)")
+
+                        Button(action: { captureDerivative(item) }) {
+                            Image(systemName: inVocab ? "checkmark.circle.fill" : "plus.circle")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(inVocab ? .green.opacity(0.8) : .orange.opacity(0.85))
+                        }
+                        .buttonStyle(.plain)
+                        .help(inVocab ? "已在生词本" : "收编 \(item.word) 进生词本")
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(.white.opacity(0.07)))
+                }
+            }
+        }
+    }
+
+    private func captureToVocab(_ entry: DictionaryEntry) {
+        let (_, wasExisting) = vocab.insertOrEncounter(
+            word: entry.word,
+            phonetic: entry.phonetic,
+            pos: entry.pos,
+            definition: entry.definition,
+            customNote: "",
+            tags: entry.tag.isEmpty ? "翻译收词" : entry.tag
+        )
+        provider.flashNote(wasExisting ? "🔥 重逢权重已提升" : "✓ 已收入生词本")
+    }
+
+    private func captureDerivative(_ item: DictionaryDerivative) {
+        let dict = vocab.lookupDictionary(word: item.word)
+        let (_, wasExisting) = vocab.insertOrEncounter(
+            word: dict?.word ?? item.word,
+            phonetic: dict?.phonetic ?? "",
+            pos: dict?.pos.isEmpty == false ? dict!.pos : item.pos,
+            definition: dict?.definition.isEmpty == false ? dict!.definition : item.def,
+            customNote: "派生自 \(provider.dictionaryEntry?.word ?? provider.input)",
+            tags: dict?.tag ?? "派生词"
+        )
+        provider.flashNote(wasExisting ? "🔥 \(item.word) 重逢+1" : "✓ 已收编 \(item.word)")
     }
 
     private var resultActions: some View {
@@ -513,6 +612,10 @@ struct TranslationView: View {
                     get: { provider.hotKeysEnabled },
                     set: { provider.hotKeysEnabled = $0 }
                 ))
+                toggleChip("居中浮窗", isOn: Binding(
+                    get: { OverlayPlacement.isTranslateCentered },
+                    set: { OverlayPlacement.isTranslateCentered = $0 }
+                ))
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -652,7 +755,7 @@ private struct DownloaderImpl: ViewModifier {
                 let output = translated
                 await MainActor.run { onDone(result, output) }
             }
-            .onChange(of: pair) { newPair in
+            .onChange(of: pair) { _, newPair in
                 pendingText = newPair?.text
                 configuration = newPair.map {
                     TranslationSession.Configuration(

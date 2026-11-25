@@ -99,6 +99,12 @@ enum WidgetRegistry {
             viewBuilder: { env, align in AnyView(TranslationWidget(provider: env.translator, titleAlignment: align)) }
         ),
         WidgetDescriptor(
+            id: "vocab",
+            displayName: "生词本",
+            iconName: "book.pages.fill",
+            viewBuilder: { env, align in AnyView(VocabWidget(db: env.vocab, titleAlignment: align)) }
+        ),
+        WidgetDescriptor(
             id: "quick_launch",
             displayName: "快捷启动",
             iconName: "square.grid.2x2",

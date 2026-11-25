@@ -561,12 +561,18 @@ final class Speaker {
     private let synthesizer = AVSpeechSynthesizer()
 
     func speak(_ text: String, language: TranslateLanguage?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lang = language ?? TranslateLanguage.detect(trimmed) ?? .en
+        // 单个英文单词优先走真人发音 MP3（本地缓存 + AVSpeechSynthesizer 兜底），句子走系统语音。
+        if lang == .en, DictionaryLookup.isSingleWord(trimmed) {
+            VocabAudioService.shared.play(word: trimmed)
+            return
+        }
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
             return
         }
-        let utterance = AVSpeechUtterance(string: text)
-        let lang = language ?? TranslateLanguage.detect(text) ?? .en
+        let utterance = AVSpeechUtterance(string: trimmed)
         utterance.voice = AVSpeechSynthesisVoice(language: lang.voiceCode)
         synthesizer.speak(utterance)
     }

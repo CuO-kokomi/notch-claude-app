@@ -34,9 +34,9 @@ if [[ -f AppIcon.icns ]]; then
     cp AppIcon.icns NotchClaudeApp.app/Contents/Resources/
 fi
 
-# 内置安装脚本，供 app 启动时自动安装/升级 Claude Code hook。
-cp install-claude-hooks.sh install-statusline.sh NotchClaudeApp.app/Contents/Resources/
-chmod +x NotchClaudeApp.app/Contents/Resources/install-claude-hooks.sh NotchClaudeApp.app/Contents/Resources/install-statusline.sh
+# 内置安装脚本，供 app 启动时自动安装/升级 Claude Code / Codex / Antigravity hook 与 statusline 桥。
+cp install-claude-hooks.sh install-statusline.sh install-agent-hooks.sh NotchClaudeApp.app/Contents/Resources/
+chmod +x NotchClaudeApp.app/Contents/Resources/install-claude-hooks.sh NotchClaudeApp.app/Contents/Resources/install-statusline.sh NotchClaudeApp.app/Contents/Resources/install-agent-hooks.sh
 
 # ——— 内置离线词库（ECDICT 子集，17k 词 / 3.5MB）+ 许可证 ———
 cp Resources/dictionary.sqlite3 Resources/ECDICT-LICENSE.txt NotchClaudeApp.app/Contents/Resources/
@@ -64,7 +64,7 @@ cat > NotchClaudeApp.app/Contents/Info.plist << 'PLIST'
     <key>CFBundleVersion</key>
     <string>7</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>

@@ -1,0 +1,327 @@
+import AppKit
+import SwiftUI
+
+// 三个重交互弹层的显示位置：默认屏幕居中 Spotlight 浮窗，设置里可各自切回「刘海内」。
+enum OverlayPlacement {
+    static let quickCaptureCenteredKey = "overlayQuickCaptureCentered"
+    static let translateCenteredKey = "overlayTranslateCentered"
+    static let sessionCenteredKey = "overlaySessionCentered"
+
+    static func registerDefaults() {
+        UserDefaults.standard.register(defaults: [
+            quickCaptureCenteredKey: true,
+            translateCenteredKey: true,
+            sessionCenteredKey: true,
+        ])
+    }
+
+    static var isQuickCaptureCentered: Bool {
+        get { UserDefaults.standard.bool(forKey: quickCaptureCenteredKey) }
+        set { UserDefaults.standard.set(newValue, forKey: quickCaptureCenteredKey) }
+    }
+
+    static var isTranslateCentered: Bool {
+        get { UserDefaults.standard.bool(forKey: translateCenteredKey) }
+        set { UserDefaults.standard.set(newValue, forKey: translateCenteredKey) }
+    }
+
+    static var isSessionCentered: Bool {
+        get { UserDefaults.standard.bool(forKey: sessionCenteredKey) }
+        set { UserDefaults.standard.set(newValue, forKey: sessionCenteredKey) }
+    }
+}
+
+// 由控制器路由给刘海内部打开的请求（当对应功能被设为「刘海内」时使用）。
+enum NotchOpenRequest {
+    case translate(focusInput: Bool)
+    case sessionManager
+    case quickCapture
+    case vocabFlashcards(stubbornOnly: Bool)
+    case vocabPK
+}
+
+// 居中浮窗承载的内容类型。
+enum FloatingOverlayKind: Equatable {
+    case translate(focusInput: Bool)
+    case sessionManager
+    case quickCapture
+
+    var preferredSize: CGSize {
+        switch self {
+        case .translate:
+            return CGSize(width: 780, height: 320)
+        case .sessionManager:
+            return CGSize(width: 860, height: 440)
+        case .quickCapture:
+            return CGSize(width: 600, height: 360)
+        }
+    }
+}
+
+// Spotlight 式屏幕居中浮窗：无边框、非激活但可接收键盘输入、可拖背景移动、点窗外或 Esc 关闭并归还键盘焦点。
+@MainActor
+final class FloatingOverlayController {
+    private let widgetEnv: WidgetEnvironment
+    private var panel: FloatingKeyPanel?
+    private var currentKind: FloatingOverlayKind?
+    private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
+    private var collapseObserver: NSObjectProtocol?
+    private var hostingView: NSHostingView<AnyView>?
+    // 驱动内容轻微缩放+透明度入场，每次切换内容递增 token。
+    private var presentationID = UUID()
+
+    // 浮窗里放动态内容时的自定义视图提供者（录词页合并后通过此处注入）。
+    var quickCaptureBuilder: ((@escaping () -> Void) -> AnyView)?
+
+    init(widgetEnv: WidgetEnvironment) {
+        self.widgetEnv = widgetEnv
+        collapseObserver = NotificationCenter.default.addObserver(
+            forName: .notchCollapseRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.hide() }
+        }
+    }
+
+    deinit {
+        if let collapseObserver { NotificationCenter.default.removeObserver(collapseObserver) }
+    }
+
+    var isVisible: Bool {
+        panel?.isVisible == true
+    }
+
+    func show(_ kind: FloatingOverlayKind) {
+        let isSameKindVisible = isVisible && currentKind == kind
+        // 再次按 ⌥Space 录词时切换开关，手感与原单词复习 App 一致。
+        if case .quickCapture = kind, isSameKindVisible {
+            hide()
+            return
+        }
+
+        currentKind = kind
+        presentationID = UUID()
+
+        let size = kind.preferredSize
+        let panel = ensurePanel(size: size)
+        let content = makeRootView(for: kind, size: size)
+
+        if let hosting = hostingView {
+            hosting.rootView = content
+        } else {
+            let hosting = NSHostingView(rootView: content)
+            hosting.sizingOptions = []
+            panel.contentView = hosting
+            hostingView = hosting
+        }
+
+        let targetFrame = centeredFrame(for: size)
+        let wasVisible = panel.isVisible
+        panel.setFrame(targetFrame, display: true, animate: false)
+        if !wasVisible {
+            panel.alphaValue = 0
+        }
+        panel.orderFrontRegardless()
+        DispatchQueue.main.async { [weak panel] in
+            panel?.makeKey()
+        }
+
+        if !wasVisible {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
+        }
+        installOutsideClickMonitors()
+    }
+
+    func hide() {
+        removeOutsideClickMonitors()
+        guard let panel, panel.isVisible else {
+            currentKind = nil
+            return
+        }
+        let wasKey = panel.isKeyWindow
+        currentKind = nil
+        panel.makeFirstResponder(nil)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.12
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.currentKind == nil else { return }
+                self.panel?.orderOut(nil)
+                self.panel?.alphaValue = 1
+                if wasKey,
+                   let front = NSWorkspace.shared.frontmostApplication,
+                   front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                    front.activate(options: [])
+                }
+            }
+        })
+    }
+
+    // MARK: - 构建内容
+
+    private func makeRootView(for kind: FloatingOverlayKind, size: CGSize) -> AnyView {
+        let onClose: () -> Void = { [weak self] in self?.hide() }
+        let inner: AnyView
+        switch kind {
+        case .translate(let focusInput):
+            inner = AnyView(
+                TranslationView(
+                    provider: widgetEnv.translator,
+                    focusInputOnAppear: focusInput,
+                    onClose: onClose
+                )
+            )
+        case .sessionManager:
+            inner = AnyView(
+                SessionManagerView(
+                    provider: widgetEnv.sessionHistory,
+                    isSessionMode: Binding(
+                        get: { true },
+                        set: { if !$0 { onClose() } }
+                    )
+                )
+            )
+        case .quickCapture:
+            if let builder = quickCaptureBuilder {
+                inner = builder(onClose)
+            } else {
+                inner = AnyView(
+                    VocabQuickCaptureView(
+                        db: widgetEnv.vocab,
+                        latestTranslationContext: { [weak widgetEnv] in widgetEnv?.latestTranslationContext() },
+                        onOpenWorkbench: {
+                            onClose()
+                            VocabWorkbenchController.shared.show(tab: .dashboard)
+                        },
+                        onDismiss: onClose
+                    )
+                )
+            }
+        }
+        return AnyView(
+            FloatingOverlayShell(presentationID: presentationID, size: size) {
+                inner
+            }
+        )
+    }
+
+    // MARK: - 面板与定位
+
+    private func ensurePanel(size: CGSize) -> FloatingKeyPanel {
+        if let panel { return panel }
+        let p = FloatingKeyPanel(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.isFloatingPanel = true
+        p.isMovableByWindowBackground = true
+        p.backgroundColor = .clear
+        p.isOpaque = false
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        panel = p
+        return p
+    }
+
+    private func centeredFrame(for size: CGSize) -> NSRect {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
+            ?? NSScreen.main ?? NSScreen.screens[0]
+        let visible = screen.visibleFrame
+        let width = min(size.width, visible.width - 48)
+        let height = min(size.height, visible.height - 80)
+        let x = visible.midX - width / 2
+        // 落在屏幕中上部（Spotlight 视线甜区），比正中央更不挡视线。
+        let preferredY = visible.maxY - height - min(130, visible.height * 0.14)
+        let y = max(visible.minY + 40, preferredY)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    // MARK: - 点窗外关闭
+
+    private func installOutsideClickMonitors() {
+        guard globalClickMonitor == nil, localClickMonitor == nil else { return }
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in self?.hideIfOutside() }
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            Task { @MainActor in self?.hideIfOutside() }
+            return event
+        }
+    }
+
+    private func removeOutsideClickMonitors() {
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+            self.localClickMonitor = nil
+        }
+    }
+
+    private func hideIfOutside() {
+        guard let panel, panel.isVisible else { return }
+        // Menu / Popover 等系统附着子窗口不算“点到窗外”，否则点语言下拉菜单会误关浮窗。
+        if panel.attachedSheet != nil { return }
+        let mouse = NSEvent.mouseLocation
+        if panel.frame.contains(mouse) { return }
+        // 如果点击落在我们自己的下拉菜单 / 子窗口上也不关闭。
+        for win in NSApp.windows where win !== panel && win.isVisible && win.level.rawValue > panel.level.rawValue {
+            if win.frame.contains(mouse) { return }
+        }
+        hide()
+    }
+
+    private final class FloatingKeyPanel: NSPanel {
+        override var canBecomeKey: Bool { true }
+        override var canBecomeMain: Bool { false }
+    }
+}
+
+// 居中浮窗统一外框：复用灵动岛的厚/薄暗色振动玻璃与描边，带轻弹缩放入场。
+private struct FloatingOverlayShell<Content: View>: View {
+    let presentationID: UUID
+    let size: CGSize
+    @ViewBuilder let content: () -> Content
+    @AppStorage(GlassStyle.key) private var glassStyleRaw = GlassStyle.deep.rawValue
+    private var glassStyle: GlassStyle { GlassStyle(rawValue: glassStyleRaw) ?? .deep }
+    @State private var appeared = false
+
+    private let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
+    var body: some View {
+        ZStack {
+            GlassPlate(shape: shape, style: glassStyle)
+            content()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipShape(shape)
+        .scaleEffect(appeared ? 1.0 : 0.96)
+        .onAppear {
+            appeared = false
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                appeared = true
+            }
+        }
+        .onChange(of: presentationID) { _, _ in
+            appeared = false
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                appeared = true
+            }
+        }
+    }
+}

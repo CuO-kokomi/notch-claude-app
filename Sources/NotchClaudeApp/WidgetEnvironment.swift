@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import Carbon.HIToolbox
 
 @MainActor
 final class WidgetEnvironment: ObservableObject {
@@ -12,6 +13,9 @@ final class WidgetEnvironment: ObservableObject {
     let usage = UsageProvider()
     // 翻译的快捷键与复制即译要常驻，不能等卡片被显示才创建。
     let translator = TranslationProvider()
+    // 生词本数据库（直接共享 ~/Library/Application Support/CET6HardCore/user_vocab.sqlite3），
+    // 与翻译卡实时联动（重逢预警 / 一键收词 / ⌥Space 极速录词）。
+    let vocab = VocabDatabaseManager.shared
     lazy var weather = WeatherProvider()
     lazy var battery = BatteryProvider()
     lazy var music = MusicProvider()
@@ -24,6 +28,7 @@ final class WidgetEnvironment: ObservableObject {
     lazy var sessionHistory = SessionHistoryProvider()
 
     private var cancellables = Set<AnyCancellable>()
+    static let vocabHotKeyID: UInt32 = 4
 
     init() {
         // 完成 / 需授权 / 出错时发通知 + 声音，并请求一次系统通知权限。
@@ -52,6 +57,36 @@ final class WidgetEnvironment: ObservableObject {
         timerModel.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
+
+        // 注入最近翻译语境供独立工作台与录词浮窗一键带入笔记。
+        VocabWorkbenchController.shared.latestTranslationContext = { [weak self] in
+            self?.latestTranslationContext()
+        }
+        // 启动后注册 ⌥Space 极速录词快捷键，并在后台补全空白释义。
+        DispatchQueue.main.async {
+            HotKeyCenter.shared.register(
+                id: Self.vocabHotKeyID,
+                keyCode: UInt32(kVK_Space),
+                modifiers: UInt32(optionKey)
+            ) {
+                NotificationCenter.default.post(name: .notchOpenQuickCapture, object: nil)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self else { return }
+            VocabDictionaryLookup.shared.healMissingDefinitions(on: self.vocab)
+        }
+    }
+
+    /// 提取最近一次非单词翻译作为生词语境笔记（格式：「原文 — 译文」）。
+    func latestTranslationContext() -> String? {
+        guard let latest = translator.latest else { return nil }
+        let src = latest.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dst = latest.best.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !src.isEmpty, !dst.isEmpty, !DictionaryLookup.isSingleWord(src) else { return nil }
+        let shortSrc = src.count > 120 ? String(src.prefix(119)) + "…" : src
+        let shortDst = dst.count > 120 ? String(dst.prefix(119)) + "…" : dst
+        return "\(shortSrc) — \(shortDst)"
     }
 
     // 跳回会话所在终端（点通知 / 点 Claude 卡片里的会话）。

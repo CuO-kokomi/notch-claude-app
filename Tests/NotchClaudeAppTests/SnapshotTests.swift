@@ -123,6 +123,12 @@ final class SnapshotTests: XCTestCase {
         try render(SessionManagerView(provider: provider, isSessionMode: .constant(true)), size: sessionSize, name: "session-manager-tall")
     }
 
+    // 生词卡片 + 极速录词浮窗（600×360）。
+    func testVocabWidgetAndQuickCapture() throws {
+        try render(VocabWidget(db: .shared), size: card, name: "vocab-card")
+        try render(VocabQuickCaptureView(db: .shared, onDismiss: {}), size: CGSize(width: 600, height: 360), name: "vocab-capture")
+    }
+
     // MARK: - 渲染
 
     private func render<V: View>(_ view: V, size: CGSize, name: String) throws {

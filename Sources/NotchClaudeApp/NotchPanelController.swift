@@ -9,6 +9,16 @@ enum NotchExpandedMode: Equatable {
     case session
     case question
     case translate
+    case quickCapture
+    case vocabFlashcard
+    case vocabPK
+}
+
+// 刘海内生词子模式（极速录词 / 闪卡速刷 / 形近词 PK）。
+enum NotchVocabMode: Equatable {
+    case quickCapture
+    case flashcards(stubbornOnly: Bool)
+    case pk
 }
 
 // 面板与岛体的单一尺寸来源：控制器算常驻透明窗口与点击穿透矩形，视图算岛体形变目标，两边严丝合缝。
@@ -27,15 +37,20 @@ enum NotchLayout {
     // - 普通组件 / 提问 / 组件管理：188 高，保持修长的灵动岛横向条比例
     // - 翻译：760 × 260（比 890×320 更收敛紧凑，单字词典不空洞，长句也能展 6–7 行）
     // - 会话管理：860 × 340（列表纵向多露几条，横向够放完整路径与分支）
+    // - 极速录词（刘海内）：620 × 340；刘海闪卡 / PK：780 × 330
     static let normalHeight: CGFloat = 188
     static let translateWidth: CGFloat = 760
     static let translateHeight: CGFloat = 260
     static let sessionWidth: CGFloat = 860
     static let sessionHeight: CGFloat = 340
+    static let quickCaptureWidth: CGFloat = 620
+    static let quickCaptureHeight: CGFloat = 340
+    static let vocabReviewWidth: CGFloat = 780
+    static let vocabReviewHeight: CGFloat = 330
     static let questionWidth: CGFloat = 890
     static let addWidth: CGFloat = 3 * widgetUnitWidth + horizontalPadding // 550
 
-    static let maxExpandedHeight: CGFloat = max(normalHeight, translateHeight, sessionHeight)
+    static let maxExpandedHeight: CGFloat = max(normalHeight, translateHeight, sessionHeight, quickCaptureHeight, vocabReviewHeight)
 
     static func clampedWidth(_ preferred: CGFloat, screenWidth: CGFloat) -> CGFloat {
         let fitted = max(collapsedWidth, screenWidth - overshootMarginH * 2 - 16)
@@ -61,18 +76,23 @@ enum NotchLayout {
             return CGSize(width: clampedWidth(translateWidth, screenWidth: screenWidth), height: translateHeight)
         case .session:
             return CGSize(width: clampedWidth(sessionWidth, screenWidth: screenWidth), height: sessionHeight)
+        case .quickCapture:
+            return CGSize(width: clampedWidth(quickCaptureWidth, screenWidth: screenWidth), height: quickCaptureHeight)
+        case .vocabFlashcard, .vocabPK:
+            return CGSize(width: clampedWidth(vocabReviewWidth, screenWidth: screenWidth), height: vocabReviewHeight)
         }
     }
 
     // 窗口常驻「所有模式与当前组件数的最大包络 + 回弹余量」：
     // 切换模式（188 ↔ 260 ↔ 340 / 宽度变化）全程在窗口内纯 SwiftUI 弹簧形变，绝不触发 setFrame。
     static func windowSize(widgetCount: Int, screenWidth: CGFloat) -> NSSize {
-        let maxModeWidth = clampedWidth(max(questionWidth, sessionWidth, translateWidth), screenWidth: screenWidth)
+        let maxModeWidth = clampedWidth(max(questionWidth, sessionWidth, translateWidth, vocabReviewWidth, quickCaptureWidth), screenWidth: screenWidth)
         let width = max(widgetsWidth(count: widgetCount, screenWidth: screenWidth), maxModeWidth)
         return NSSize(width: width + overshootMarginH * 2, height: maxExpandedHeight + overshootMarginB)
     }
 }
 
+@MainActor
 final class NotchPanelController: NSObject {
     // 窗口常驻最大包络尺寸，多余部分透明（鼠标监视器按当前可见岛体矩形精确点击穿透）；
     // 收起/展开/探出/模式切高度全部是岛体的纯 SwiftUI 弹簧形变，交互期间绝不 setFrame——
@@ -80,12 +100,18 @@ final class NotchPanelController: NSObject {
     static let overshootMarginH: CGFloat = NotchLayout.overshootMarginH
     static let overshootMarginB: CGFloat = NotchLayout.overshootMarginB
 
+    let widgetEnv = WidgetEnvironment()
+    private lazy var floatingOverlay = FloatingOverlayController(widgetEnv: widgetEnv)
+    private let notchOpenRequest = PassthroughSubject<NotchOpenRequest, Never>()
+    private var notificationObservers: [NSObjectProtocol] = []
+
     private var widgetCount: Int
     private var currentScreenWidth: CGFloat
     private var isInAddMode = false
     private var isInSessionMode = false
     private var isInQuestionMode = false
     private var isInTranslateMode = false
+    private var activeVocabMode: NotchVocabMode? = nil
     private var panel: NSPanel!
     private var rootView: NotchPanelView!
     private var isExpanded = false
@@ -107,6 +133,13 @@ final class NotchPanelController: NSObject {
         if isInAddMode { return .add }
         if isInSessionMode { return .session }
         if isInTranslateMode { return .translate }
+        if let vocabMode = activeVocabMode {
+            switch vocabMode {
+            case .quickCapture: return .quickCapture
+            case .flashcards: return .vocabFlashcard
+            case .pk: return .vocabPK
+            }
+        }
         if isInQuestionMode { return .question }
         return .normal
     }
@@ -131,6 +164,7 @@ final class NotchPanelController: NSObject {
         self.screenWidthSubject = CurrentValueSubject(initialScreen.frame.width)
         super.init()
         rootView = NotchPanelView(
+            widgetEnv: widgetEnv,
             onExpandedChanged: { [weak self] isExpanded in
                 self?.resize(expanded: isExpanded)
             },
@@ -152,9 +186,15 @@ final class NotchPanelController: NSObject {
                 self?.updateMouseIgnoring()
                 self?.updateKeyFocus()
             },
+            onVocabModeChanged: { [weak self] mode in
+                self?.activeVocabMode = mode
+                self?.updateMouseIgnoring()
+                self?.updateKeyFocus()
+            },
             hoverInside: hoverInside.eraseToAnyPublisher(),
             hasNotch: screenHasNotch.eraseToAnyPublisher(),
             screenWidth: screenWidthSubject.eraseToAnyPublisher(),
+            openRequest: notchOpenRequest.eraseToAnyPublisher(),
             onPeekChanged: { [weak self] lines in
                 // 仅更新交互区域高度，绝不在这里 setFrame。
                 self?.visibleCollapsedHeight = NotchLayout.collapsedBaseHeight + CGFloat(lines) * NotchLayout.peekLineHeight
@@ -163,12 +203,90 @@ final class NotchPanelController: NSObject {
         )
         createPanel()
         installMouseMonitors()
+        installOverlayObservers()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(screenParametersChanged),
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+    }
+
+    // 统一路由翻译 / 会话管理：按设置决定走屏幕居中浮窗，还是在刘海内弹簧展开。
+    private func installOverlayObservers() {
+        let nc = NotificationCenter.default
+        let translateObs = nc.addObserver(forName: .notchOpenTranslator, object: nil, queue: .main) { [weak self] note in
+            let focusInput = note.userInfo?["focusInput"] as? Bool ?? false
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if OverlayPlacement.isTranslateCentered {
+                    if self.isExpanded {
+                        nc.post(name: .notchCollapseRequested, object: nil)
+                    }
+                    self.floatingOverlay.show(.translate(focusInput: focusInput))
+                } else {
+                    self.floatingOverlay.hide()
+                    self.notchOpenRequest.send(.translate(focusInput: focusInput))
+                }
+            }
+        }
+        let sessionObs = nc.addObserver(forName: .notchOpenSessionManager, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if OverlayPlacement.isSessionCentered {
+                    if self.isExpanded {
+                        nc.post(name: .notchCollapseRequested, object: nil)
+                    }
+                    self.floatingOverlay.show(.sessionManager)
+                } else {
+                    self.floatingOverlay.hide()
+                    self.notchOpenRequest.send(.sessionManager)
+                }
+            }
+        }
+        let captureObs = nc.addObserver(forName: .notchOpenQuickCapture, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if OverlayPlacement.isQuickCaptureCentered {
+                    if self.isExpanded {
+                        nc.post(name: .notchCollapseRequested, object: nil)
+                    }
+                    self.floatingOverlay.show(.quickCapture)
+                } else {
+                    self.floatingOverlay.hide()
+                    self.notchOpenRequest.send(.quickCapture)
+                }
+            }
+        }
+        let flashcardObs = nc.addObserver(forName: .notchOpenVocabFlashcards, object: nil, queue: .main) { [weak self] note in
+            let stubbornOnly = note.userInfo?["stubbornOnly"] as? Bool ?? false
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.floatingOverlay.hide()
+                self.notchOpenRequest.send(.vocabFlashcards(stubbornOnly: stubbornOnly))
+            }
+        }
+        let pkObs = nc.addObserver(forName: .notchOpenVocabPK, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.floatingOverlay.hide()
+                self.notchOpenRequest.send(.vocabPK)
+            }
+        }
+        let workbenchObs = nc.addObserver(forName: .notchOpenVocabWorkbench, object: nil, queue: .main) { [weak self] note in
+            let tabRaw = note.userInfo?["tab"] as? String
+            let tab = tabRaw.flatMap(VocabWorkbenchTab.init(rawValue:)) ?? .dashboard
+            let stubbornOnly = note.userInfo?["stubbornOnly"] as? Bool ?? false
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.floatingOverlay.hide()
+                if self.isExpanded {
+                    nc.post(name: .notchCollapseRequested, object: nil)
+                }
+                VocabWorkbenchController.shared.show(tab: tab, stubbornOnly: stubbornOnly)
+            }
+        }
+        notificationObservers = [translateObs, sessionObs, captureObs, flashcardObs, pkObs, workbenchObs]
     }
 
     func show() {
@@ -219,7 +337,7 @@ final class NotchPanelController: NSObject {
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "重置 Claude 状态", action: #selector(resetClaudeStatus), keyEquivalent: ""))
         menu.items.last?.target = self
-        menu.addItem(NSMenuItem(title: "安装 / 升级 hook", action: #selector(installHook), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "安装 / 升级 AI Hook（Claude · Codex · AGY）", action: #selector(installHook), keyEquivalent: ""))
         menu.items.last?.target = self
         let flushItem = NSMenuItem(title: "贴顶显示", action: #selector(toggleFlushToTop), keyEquivalent: "")
         flushItem.target = self
@@ -266,6 +384,23 @@ final class NotchPanelController: NSObject {
         glassParent.submenu = glassSub
         menu.addItem(glassParent)
 
+        // 浮窗弹出位置：默认居中浮窗，取消勾选即切回在刘海内展开。
+        let placementParent = NSMenuItem(title: "居中浮窗（取消则放刘海内）", action: nil, keyEquivalent: "")
+        let placementSub = NSMenu()
+        for (title, key) in [
+            ("极速录词（⌥Space）", OverlayPlacement.quickCaptureCenteredKey),
+            ("翻译卡片", OverlayPlacement.translateCenteredKey),
+            ("会话管理", OverlayPlacement.sessionCenteredKey),
+        ] {
+            let item = NSMenuItem(title: title, action: #selector(toggleOverlayPlacement(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.state = UserDefaults.standard.bool(forKey: key) ? .on : .off
+            placementSub.addItem(item)
+        }
+        placementParent.submenu = placementSub
+        menu.addItem(placementParent)
+
         // 会话 resume 用哪个终端：只列已安装且 AppleScript 兼容 do script 的。
         let terminals = SessionHistoryProvider.availableTerminals()
         if terminals.count > 1 {
@@ -282,6 +417,13 @@ final class NotchPanelController: NSObject {
             termParent.submenu = termSub
             menu.addItem(termParent)
         }
+        menu.addItem(.separator())
+        let captureItem = NSMenuItem(title: "极速录词（⌥Space）", action: #selector(openQuickCapture), keyEquivalent: "")
+        captureItem.target = self
+        menu.addItem(captureItem)
+        let workbenchItem = NSMenuItem(title: "打开生词工作台", action: #selector(openVocabWorkbench), keyEquivalent: "")
+        workbenchItem.target = self
+        menu.addItem(workbenchItem)
         menu.addItem(.separator())
         let aboutItem = NSMenuItem(title: "关于灵动岛", action: #selector(showAbout), keyEquivalent: "")
         aboutItem.target = self
@@ -302,8 +444,12 @@ final class NotchPanelController: NSObject {
     }
 
     @objc private func installHook() {
-        HookInstaller.install { [weak self] ok, message in
-            self?.presentHookResult(ok: ok, message: message)
+        HookInstaller.install { [weak self] claudeOK, claudeMsg in
+            MultiAgentHookInstaller.install { [weak self] multiOK, multiMsg in
+                let ok = claudeOK && multiOK
+                let combined = [claudeMsg, multiMsg].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                self?.presentHookResult(ok: ok, message: combined)
+            }
         }
     }
 
@@ -366,6 +512,20 @@ final class NotchPanelController: NSObject {
         guard let raw = sender.representedObject as? String else { return }
         UserDefaults.standard.set(raw, forKey: GlassStyle.key)
         (panel.contentView as? NotchHostingView)?.menu = contextMenu()
+    }
+
+    @objc private func toggleOverlayPlacement(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: key), forKey: key)
+        (panel.contentView as? NotchHostingView)?.menu = contextMenu()
+    }
+
+    @objc private func openQuickCapture() {
+        NotificationCenter.default.post(name: .notchOpenQuickCapture, object: nil)
+    }
+
+    @objc private func openVocabWorkbench() {
+        NotificationCenter.default.post(name: .notchOpenVocabWorkbench, object: nil)
     }
 
     private static let repoURL = "https://github.com/CuO-kokomi/notch-claude-app"
@@ -487,9 +647,9 @@ final class NotchPanelController: NSObject {
             self?.updateMouseIgnoring()
             return event
         })
-        // 翻译模式像弹出框：点到别的 app 就收起（全局监视器只收得到其它 app 里的点击）。
+        // 翻译 / 刘海内生词模式像弹出框：点到别的 app 就收起（全局监视器只收得到其它 app 里的点击）。
         let outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
-            guard let self, self.isInTranslateMode else { return }
+            guard let self, self.isInTranslateMode || self.activeVocabMode != nil else { return }
             NotificationCenter.default.post(name: .notchCollapseRequested, object: nil)
         })
         mouseMonitors = [global, local, outside].compactMap { $0 }
@@ -569,16 +729,16 @@ final class NotchPanelController: NSObject {
         updateKeyFocus()
     }
 
-    // 需要键盘的模式（会话搜索 / 翻译输入）且处于展开态时允许面板成为 key，收起或退出立即归还键盘。
+    // 需要键盘的模式（会话搜索 / 翻译输入 / 刘海内录词与复习）且处于展开态时允许面板成为 key，收起或退出立即归还键盘。
     private func updateKeyFocus() {
         guard let keyable = panel as? KeyablePanel else { return }
-        let wantsKey = isExpanded && (isInSessionMode || isInTranslateMode)
+        let wantsKey = isExpanded && (isInSessionMode || isInTranslateMode || activeVocabMode != nil)
         guard wantsKey != keyable.allowsKeyFocus || (wantsKey && !keyable.isKeyWindow) else { return }
         if wantsKey {
             keyable.allowsKeyFocus = true
             // 下一 runloop 再 makeKey，避开 SwiftUI onChange 派发中改窗口状态。
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.isExpanded, (self.isInSessionMode || self.isInTranslateMode) else { return }
+                guard let self, self.isExpanded, (self.isInSessionMode || self.isInTranslateMode || self.activeVocabMode != nil) else { return }
                 self.panel.makeKey()
             }
         } else {

@@ -8,12 +8,19 @@ v6.0 让刘海成了会话入口，v7.0 让它更「知情」：额度还剩多�
 
 ## 新特性
 
-### 用量额度
-新增「用量」组件：5 小时 / 7 天两个额度环，带重置倒计时；5 小时额度用到 90% 时提醒一次。Claude 卡片标题的上下文百分比改用 Claude Code 官方给的实时值，不再按 200k / 1M 推断。
+### 用量额度 & 多 AI 状态（Claude Code · Codex · Antigravity）
+- **多 AI 状态监控与切换**：状态卡片与收起态支持在 **全部 / Claude / Codex / Antigravity** 之间灵活切换；新增 `install-agent-hooks.sh` 合并式安装 Codex hooks（`~/.codex/hooks.json`，保留 Clawd on Desk 等已有 hook）与 Antigravity hooks（`~/.gemini/config/hooks.json` fail-open 组），外加 Codex rollout JSONL 被动兜底。
+- **多 AI 用量额度切换**：「用量」组件支持一键切换 **Claude / Codex / AGY** 三个标签页：
+  - **Claude Code**：statusline 透明桥读取 5 小时 / 7 天额度与实时上下文，超 5 分钟未更新时展开面板后台 `claude -p "/usage"` 兜底；5 小时用到 90% 发一次提醒。
+  - **Codex**：优先被动解析 `~/.codex/sessions/**/rollout-*.jsonl` 里的 `rate_limits`（零凭据、零额外请求），支持手动刷新或开启在线刷新读取 `chatgpt.com/backend-api/wham/usage`。
+  - **Antigravity**：通过 `~/.gemini/antigravity-cli/settings.json` 的透明 statusLine 桥读取 `gemini-5h` / `gemini-weekly` 及 `3p-5h` / `3p-weekly` 额度（支持在 Gemini 与 3P 桶间切换）。
 
-数据来自 statusline 桥：Claude Code 刷新状态栏时会把上下文与额度经 stdin 交给 `statusLine` 命令，但这个位置只有一个（多半已被 claude-hud 之类占着）。v7 装一个透明的桥——先存一份输入，再把同一份输入原样交给你原来的命令，原 statusline 的显示逐字节不变。右键「用量额度」可关，关掉即还原原配置；被别的工具覆盖了，下次启动会自动重新接上。
-
-statusline 只在终端里的交互式 Claude Code 刷新，只用 Claude 桌面版时没有这份数据。所以读数超过 5 分钟没更新时，展开面板会在后台跑一次 `claude -p "/usage"`：由官方客户端自己查额度（和你敲 `/usage` 一样，0 token、不调模型，不读也不碰登录凭据），每 5 分钟至多一次，只在「用量」组件放在面板上时才跑，收起时不会在后台轮询。终端里的 statusline 一刷新，就以那份实时数据为准。
+### 生词本 & 与翻译卡片联动（合并自「单词复习」）
+- **新增「生词本」组件卡片**：展示待背数、死磕区火焰数，中间内置**原位翻面快背卡**（点一下翻中文+播真人发音），底部直达录词 / 刘海闪卡 / 形近词 PK / 独立词库工作台；直接共享 `~/Library/Application Support/CET6HardCore/user_vocab.sqlite3` 与 `AudioCache/` 零迁移丢数。
+- **`⌥Space` 极速录词**：全局快捷键呼出，输入实时还原原型、重逢琥珀预警（`这是你第 N 次栽在它手里`）、同根派生一键收编、词典前缀候选、Tab 笔记（支持一键填入最近翻译语境）、`⌘R` 真人发音、Enter 秒存收回；空输入时展示近期顽固词列表。
+- **居中浮窗 / 刘海内自由切换**：极速录词、翻译卡片、会话管理默认以 Spotlight 式**屏幕居中浮窗**弹出（不抢 App 激活、点窗外或 Esc 关闭并归还焦点），右键菜单「居中浮窗」或设置内可各自切回「刘海内」弹簧展开。
+- **翻译 ↔ 生词本深度联动**：翻译卡查词命中词典时右上角可 `⌘S` 一键收词，已在生词本的词自动亮出琥珀重逢条并支持一键记重逢；同根派生升级为可点胶囊（点击查词 / 点 `+` 直接收编）；英文单词朗读升级为有道真人美/英音 MP3 缓存。
+- **刘海碎片复习 + 独立词库工作台**：刘海内可直接刷闪卡（`Space`/`1-4`/`R`/`⌘Z` 撤销）与形近词 PK（内置 237 对形近题库 + 差异字母高亮）；完整工作台（30 天热力图、记忆漏斗、考前遮挡速刷表与 Markdown 导出、JSON/SQLite 备份恢复、CSV/Anki 导入导出）按需在独立窗口打开。
 
 ### 翻译卡片
 - **Apple 系统翻译秒出**：离线、免费、不上传（macOS 26+；首次需下载语言包，面板里自动准备并可一键下载）

@@ -14,10 +14,30 @@ struct DictionaryEntry: Codable, Equatable {
     var phonetic: String = ""
     var pos: String = ""
     var definition: String
+    var lemma: String = ""
     var derivatives: [DictionaryDerivative] = []
     var tag: String = ""
+    var collocations: String = ""
     /// 来自有道在线补全（命中离线词典时为 false）。
     var online: Bool = false
+}
+
+struct ConfusablePair: Identifiable, Hashable, Codable {
+    let id: Int64
+    let wordA: String
+    let posA: String
+    let defA: String
+    let wordB: String
+    let posB: String
+    let defB: String
+    let mnemonic: String
+}
+
+struct DictionaryPrefixMatch: Identifiable, Equatable {
+    var id: String { word }
+    let word: String
+    let pos: String
+    let definition: String
 }
 
 // MARK: - 离线词典
@@ -49,7 +69,7 @@ enum LocalDictionary {
     private static func lookupLocked(_ word: String) -> DictionaryEntry? {
         guard let db = openLocked() else { return nil }
         let sql = """
-            SELECT word, phonetic, pos, definition, derivatives, exam_tag
+            SELECT word, phonetic, pos, definition, lemma, derivatives, exam_tag, collocations
             FROM dictionary WHERE word = ?1 COLLATE NOCASE LIMIT 1;
             """
         var statement: OpaquePointer?
@@ -71,7 +91,7 @@ enum LocalDictionary {
         guard !definition.isEmpty else { return nil }
 
         var derivatives: [DictionaryDerivative] = []
-        if let data = text(4).data(using: .utf8),
+        if let data = text(5).data(using: .utf8),
            let decoded = try? JSONDecoder().decode([DictionaryDerivative].self, from: data) {
             derivatives = decoded
         }
@@ -81,9 +101,81 @@ enum LocalDictionary {
             phonetic: text(1),
             pos: text(2),
             definition: definition,
+            lemma: text(4),
             derivatives: derivatives,
-            tag: text(5)
+            tag: text(6),
+            collocations: text(7)
         )
+    }
+
+    /// 前缀检索（极速录词拼写候选）。
+    static func searchPrefix(_ prefix: String, limit: Int = 6) -> [DictionaryPrefixMatch] {
+        let clean = prefix.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard clean.count >= 2 else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = openLocked() else { return [] }
+        let sql = """
+            SELECT word, pos, definition
+            FROM dictionary
+            WHERE word LIKE ?1 COLLATE NOCASE
+            ORDER BY length(word) ASC, word ASC
+            LIMIT ?2;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let pattern = clean + "%"
+        _ = pattern.withCString { sqlite3_bind_text(stmt, 1, $0, -1, transient) }
+        sqlite3_bind_int(stmt, 2, Int32(limit))
+        var results: [DictionaryPrefixMatch] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let word = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+            let pos = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+            let def = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
+            if !word.isEmpty { results.append(DictionaryPrefixMatch(word: word, pos: pos, definition: def)) }
+        }
+        return results
+    }
+
+    /// 内置 237 对形近易混词（读取后缓存，不再重复查库）。
+    private static var cachedConfusables: [ConfusablePair]?
+
+    static func confusablePairs() -> [ConfusablePair] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cachedConfusables { return cachedConfusables }
+        guard let db = openLocked() else { return [] }
+        let sql = "SELECT id, word_a, pos_a, def_a, word_b, pos_b, def_b, mnemonic FROM confusable_pairs;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        func text(_ col: Int32) -> String {
+            sqlite3_column_text(stmt, col).map { String(cString: $0) } ?? ""
+        }
+        var pairs: [ConfusablePair] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            pairs.append(ConfusablePair(
+                id: sqlite3_column_int64(stmt, 0),
+                wordA: text(1), posA: text(2), defA: text(3),
+                wordB: text(4), posB: text(5), defB: text(6),
+                mnemonic: text(7)
+            ))
+        }
+        cachedConfusables = pairs
+        return pairs
+    }
+
+    static func wordCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = openLocked() else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM dictionary;", -1, &stmt, nil) == SQLITE_OK,
+              let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : 0
     }
 
     /// 词形还原候选（参考「单词复习」的 MorphologyAndRadar）：

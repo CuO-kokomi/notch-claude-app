@@ -10,9 +10,13 @@ struct NotchPanelView: View {
     // 翻译模式：⌥D / ⌥S / ⌥A 或卡片打开，整块显示原文 / 译文；常驻到 ✗、Esc 或点面板外。
     @State private var isTranslateMode = false
     @State private var translateFocusInput = false
+    // 刘海内生词模式（录词 / 闪卡 / 形近词 PK）。
+    @State private var vocabMode: NotchVocabMode? = nil
     @State private var isLocked = false
     @State private var isDraggingWidget = false
     @State private var collapseTask: DispatchWorkItem?
+    // 收起后延迟重置模式的任务（可取消）：若用户手速快在收起尾声移回刘海，立刻取消并清掉旧模式，避免展开中途跳变卡顿。
+    @State private var modeResetTask: DispatchWorkItem?
     @State private var completionGlowLevel: Double = 0
     @State private var showCompletionCheck = false
     @State private var completionRevertTask: DispatchWorkItem?
@@ -23,7 +27,7 @@ struct NotchPanelView: View {
     @State private var screenHasNotch = true
     @State private var currentScreenWidth: CGFloat = NSScreen.main?.frame.width ?? 1440
     @State private var isHovering = false
-    @StateObject private var widgetEnv = WidgetEnvironment()
+    @ObservedObject var widgetEnv: WidgetEnvironment
     @StateObject private var widgetConfig = WidgetConfigurationManager()
     @AppStorage("flushToTop") private var flushToTop = false
     // 反向键：默认 false = 探出提醒开启，右键菜单可关。
@@ -38,12 +42,15 @@ struct NotchPanelView: View {
     let onSessionModeChanged: (Bool) -> Void
     let onQuestionModeChanged: (Bool) -> Void
     let onTranslateModeChanged: (Bool) -> Void
+    let onVocabModeChanged: (NotchVocabMode?) -> Void
     // 控制器用精确岛体矩形判定的悬停（替代 SwiftUI onHover，死区不误展开）。
     let hoverInside: AnyPublisher<Bool, Never>
     // 面板所在屏幕是否有物理刘海，由控制器按屏幕安全区判定。
     let hasNotch: AnyPublisher<Bool, Never>
     // 面板所在屏幕宽度，用于计算各模式岛体宽度（与控制器 NotchLayout 共用一套公式）。
     let screenWidth: AnyPublisher<CGFloat, Never>
+    // 由控制器路由过来的刘海内打开请求（居中浮窗关闭时触发）。
+    let openRequest: AnyPublisher<NotchOpenRequest, Never>
     // 回传探出行数给控制器算交互区域（纯数据，控制器不得借此 setFrame）。
     let onPeekChanged: (Int) -> Void
 
@@ -51,6 +58,13 @@ struct NotchPanelView: View {
         if isAddMode { return .add }
         if isSessionMode { return .session }
         if isTranslateMode { return .translate }
+        if let vocabMode {
+            switch vocabMode {
+            case .quickCapture: return .quickCapture
+            case .flashcards: return .vocabFlashcard
+            case .pk: return .vocabPK
+            }
+        }
         if isQuestionMode { return .question }
         return .normal
     }
@@ -114,8 +128,11 @@ struct NotchPanelView: View {
             .onChange(of: isTranslateMode) { newValue in
                 onTranslateModeChanged(newValue)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .notchOpenTranslator)) { note in
-                openTranslator(focusInput: note.userInfo?["focusInput"] as? Bool ?? false)
+            .onChange(of: vocabMode) { _, newValue in
+                onVocabModeChanged(newValue)
+            }
+            .onReceive(openRequest) { request in
+                handleOpenRequest(request)
             }
             // 新题到达时正展开着就直接切过去；题目被答完 / 在终端处理掉就退出提问模式。
             .onChange(of: widgetEnv.permissions.pendingQuestions.first?.id) { id in
@@ -129,13 +146,7 @@ struct NotchPanelView: View {
                     }
                 }
             }
-            // 会话小组件的「管理全部」按钮：切到会话管理模式（与加号模式互斥）。
-            .onReceive(NotificationCenter.default.publisher(for: .notchOpenSessionManager)) { _ in
-                guard isExpanded else { return }
-                isAddMode = false
-                isSessionMode = true
-            }
-            // 会话已在终端打开：面板收起，不用再手动点 ✗。
+            // 会话已在终端打开 / 切入居中浮窗：面板收起，不用再手动点 ✗。
             .onReceive(NotificationCenter.default.publisher(for: .notchCollapseRequested)) { _ in
                 collapseAfterAction()
             }
@@ -432,7 +443,7 @@ struct NotchPanelView: View {
 
     private var collapsedStatusText: some View {
         VStack(spacing: 1) {
-            Text("Claude Code")
+            Text(widgetEnv.claudeStatus.dominantAgent.displayName)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.92))
                 .lineLimit(1)
@@ -495,6 +506,9 @@ struct NotchPanelView: View {
                     onClose: collapseAfterAction
                 )
                 .transition(modeContentTransition)
+            } else if let activeVocab = vocabMode {
+                vocabModeView(activeVocab)
+                    .transition(modeContentTransition)
             } else if isQuestionMode, let request = widgetEnv.permissions.pendingQuestions.first {
                 questionView(request)
                     .transition(modeContentTransition)
@@ -510,7 +524,7 @@ struct NotchPanelView: View {
                 .transition(modeContentTransition)
             }
 
-            if !isAddMode && !isSessionMode && !isQuestionMode && !isTranslateMode {
+            if !isAddMode && !isSessionMode && !isQuestionMode && !isTranslateMode && vocabMode == nil {
                 VStack {
                     Spacer()
                     HStack {
@@ -553,13 +567,96 @@ struct NotchPanelView: View {
         )
     }
 
+    @ViewBuilder
+    private func vocabModeView(_ mode: NotchVocabMode) -> some View {
+        switch mode {
+        case .quickCapture:
+            VocabQuickCaptureView(
+                db: widgetEnv.vocab,
+                latestTranslationContext: { widgetEnv.latestTranslationContext() },
+                onOpenWorkbench: {
+                    collapseAfterAction()
+                    VocabWorkbenchController.shared.show(tab: .dashboard)
+                },
+                onDismiss: collapseAfterAction
+            )
+        case .flashcards(let stubbornOnly):
+            VocabNotchFlashcardView(
+                db: widgetEnv.vocab,
+                filterStubbornOnly: stubbornOnly,
+                onOpenWorkbench: {
+                    collapseAfterAction()
+                    VocabWorkbenchController.shared.show(tab: .flashcards, stubbornOnly: stubbornOnly)
+                },
+                onClose: { vocabMode = nil }
+            )
+        case .pk:
+            VocabNotchPKView(
+                db: widgetEnv.vocab,
+                onOpenWorkbench: {
+                    collapseAfterAction()
+                    VocabWorkbenchController.shared.show(tab: .pk)
+                },
+                onClose: { vocabMode = nil }
+            )
+        }
+    }
+
+    private func handleOpenRequest(_ request: NotchOpenRequest) {
+        modeResetTask?.cancel()
+        modeResetTask = nil
+        switch request {
+        case .translate(let focusInput):
+            openTranslator(focusInput: focusInput)
+        case .sessionManager:
+            collapseTask?.cancel()
+            isAddMode = false
+            isTranslateMode = false
+            isQuestionMode = false
+            vocabMode = nil
+            isSessionMode = true
+            expandNow()
+        case .quickCapture:
+            if isExpanded, vocabMode == .quickCapture {
+                collapseAfterAction()
+                return
+            }
+            collapseTask?.cancel()
+            isAddMode = false
+            isSessionMode = false
+            isTranslateMode = false
+            isQuestionMode = false
+            vocabMode = .quickCapture
+            expandNow()
+        case .vocabFlashcards(let stubbornOnly):
+            collapseTask?.cancel()
+            isAddMode = false
+            isSessionMode = false
+            isTranslateMode = false
+            isQuestionMode = false
+            vocabMode = .flashcards(stubbornOnly: stubbornOnly)
+            expandNow()
+        case .vocabPK:
+            collapseTask?.cancel()
+            isAddMode = false
+            isSessionMode = false
+            isTranslateMode = false
+            isQuestionMode = false
+            vocabMode = .pk
+            expandNow()
+        }
+    }
+
     // 快捷键可能在面板收起、鼠标远在别处时触发：窗口已常驻最大包络，直接切模式并同步弹簧展开。
     private func openTranslator(focusInput: Bool) {
+        modeResetTask?.cancel()
+        modeResetTask = nil
         collapseTask?.cancel()
         translateFocusInput = focusInput
         isAddMode = false
         isSessionMode = false
         isQuestionMode = false
+        vocabMode = nil
         isTranslateMode = true
         expandNow()
     }
@@ -595,7 +692,18 @@ struct NotchPanelView: View {
         collapseTask?.cancel()
         collapseTask = nil
         guard !isExpanded else { return }
-        if !isAddMode && !isSessionMode && !isTranslateMode && !isQuestionMode
+        // 若上一轮关闭翻译/会话后的延迟清理尚未触发，用户已快速移回刘海：
+        // 立刻取消定时并同步复位旧模式，避免展开中途突然切回普通模式导致动画跳变卡顿。
+        if let pending = modeResetTask {
+            pending.cancel()
+            modeResetTask = nil
+            isAddMode = false
+            isSessionMode = false
+            isTranslateMode = false
+            isQuestionMode = false
+            vocabMode = nil
+        }
+        if !isAddMode && !isSessionMode && !isTranslateMode && !isQuestionMode && vocabMode == nil
             && !widgetEnv.permissions.pendingQuestions.isEmpty {
             isQuestionMode = true
         }
@@ -611,8 +719,8 @@ struct NotchPanelView: View {
     }
 
     private func scheduleCollapse() {
-        // 会话 / 翻译模式下面板常驻（打字期间鼠标移出也不能塌缩）。
-        guard !isAddMode && !isSessionMode && !isTranslateMode && !isDraggingWidget && !isLocked else { return }
+        // 会话 / 翻译 / 刘海内生词模式下面板常驻（打字或刷卡期间鼠标移出也不能塌缩）。
+        guard !isAddMode && !isSessionMode && !isTranslateMode && vocabMode == nil && !isDraggingWidget && !isLocked else { return }
         collapseTask?.cancel()
         let task = DispatchWorkItem {
             guard isExpanded else { return }
@@ -623,28 +731,36 @@ struct NotchPanelView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: task)
     }
 
-    // 点击后已把用户带去别处（如 resume 打开了终端）：先收起，等收起弹簧落定后再退出会话/加号模式。
-    // 退出会话模式会让控制器改窗口宽度（setFrame），不能和收起形变同帧发生。
+    // 点击后已把用户带去别处（如 resume 打开了终端 / 关闭翻译）：先收起，等收起弹簧落定后再清模式。
     private func collapseAfterAction() {
         guard isExpanded else { return }
         if isLocked {
+            modeResetTask?.cancel()
+            modeResetTask = nil
             isAddMode = false
             isSessionMode = false
             isQuestionMode = false
             isTranslateMode = false
+            vocabMode = nil
             return
         }
         collapseTask?.cancel()
         collapseTask = nil
+        modeResetTask?.cancel()
         isExpanded = false
         onExpandedChanged(false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        let reset = DispatchWorkItem {
+            guard !isExpanded else { return }
             isAddMode = false
             isSessionMode = false
             isTranslateMode = false
+            vocabMode = nil
             // 收起期间又来了新题就留在提问模式，下次展开直接显示。
             isQuestionMode = !widgetEnv.permissions.pendingQuestions.isEmpty
+            modeResetTask = nil
         }
+        modeResetTask = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36, execute: reset)
     }
 
     // 完成时溢出 notch 的绿光描边脉冲，由 completionGlowLevel 驱动呼吸。

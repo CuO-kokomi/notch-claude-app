@@ -10,7 +10,7 @@ enum ClaudeEvent {
     case failed(sessionID: String)                             // 任务出错
 }
 
-// 单个 Claude Code 会话的状态快照，由 hook 写入 sessions/<id>.json。
+// 单个 AI Agent 会话的状态快照，由 hook 写入 sessions/<id>.json 或由 Codex rollout 被动推导。
 struct ClaudeSession: Identifiable {
     let id: String
     var status: ClaudeStatus
@@ -27,6 +27,7 @@ struct ClaudeSession: Identifiable {
     var cwd: String?
     var subagentCount = 0      // 正在跑的子代理数（hook 的 <id>.agents/ 标记文件）
     var errorType: String?     // StopFailure 给出的 API 错误类型（rate_limit 等）
+    var agent: AIAgentKind = .claude
 }
 
 @MainActor
@@ -38,12 +39,28 @@ final class ClaudeStatusProvider: ObservableObject {
     @Published private(set) var detail: String?
     // 当前工具已运行秒数，由本地计时器每秒推进，不依赖文件轮询。
     @Published private(set) var toolElapsed: Int = 0
-    // 全部存活会话，按关注优先级排序（主导会话在最前）。
+    // 全部存活会话（跨所有 Agent），按关注优先级排序。
+    @Published private(set) var allSessions: [ClaudeSession] = []
+    // 当前筛选后的会话列表（agentFilter == nil 时等于 allSessions），主导会话在最前。
     @Published private(set) var sessions: [ClaudeSession] = []
+    // 当前主导会话所属 Agent（用于图标角标与标题提示）。
+    @Published private(set) var dominantAgent: AIAgentKind = .claude
+    // 状态卡片的 Agent 过滤器（nil = 全部），持久化到 UserDefaults。
+    @Published var agentFilter: AIAgentKind? {
+        didSet {
+            if let agentFilter {
+                UserDefaults.standard.set(agentFilter.rawValue, forKey: Self.agentFilterKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.agentFilterKey)
+            }
+            publishVisibleSessions()
+        }
+    }
 
     // 跃迁事件流：completed / needsPermission / failed。
     let events = PassthroughSubject<ClaudeEvent, Never>()
 
+    nonisolated static let agentFilterKey = "statusAgentFilter"
     nonisolated static let sessionsDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-code-notch/sessions")
     private var pollTimer: Timer?
@@ -56,7 +73,15 @@ final class ClaudeStatusProvider: ObservableObject {
     private var contextPercents: [String: Int] = [:]
     private var dominantToolStartedAt: Date?
 
+    // Codex 被动 rollout 兜底扫描（每 5 秒后台刷新一次，避免 1 秒主线程轮询做目录遍历）。
+    private var cachedCodexRollouts: [ClaudeSession] = []
+    private var lastCodexRolloutScan: Date = .distantPast
+    private var codexRolloutScanning = false
+    private static let codexRolloutScanInterval: TimeInterval = 5.0
+
     init() {
+        let savedFilter = UserDefaults.standard.string(forKey: Self.agentFilterKey)
+        self.agentFilter = AIAgentKind(looseRawValue: savedFilter)
         refresh()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -64,6 +89,15 @@ final class ClaudeStatusProvider: ObservableObject {
         tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
+    }
+
+    func sessionCount(for agent: AIAgentKind?) -> Int {
+        guard let agent else { return allSessions.count }
+        return allSessions.filter { $0.agent == agent }.count
+    }
+
+    func hasActiveSession(for agent: AIAgentKind) -> Bool {
+        allSessions.contains { $0.agent == agent && $0.status != .disconnected }
     }
 
     private func tick() {
@@ -83,7 +117,7 @@ final class ClaudeStatusProvider: ObservableObject {
                   let payload = try? JSONDecoder().decode(SessionPayload.self, from: data) else { continue }
             let fileID = url.deletingPathExtension().lastPathComponent
             let agentsDir = Self.sessionsDir.appendingPathComponent("\(fileID).agents")
-            // claude 进程已退出（崩溃/被杀，没走到 SessionEnd）或状态过期 → 清掉孤儿会话文件。
+            // 进程已退出（崩溃/被杀，没走到 SessionEnd）或状态过期 → 清掉孤儿会话文件。
             if payload.isStale || !payload.processAlive {
                 try? fm.removeItem(at: url)
                 try? fm.removeItem(at: agentsDir)
@@ -91,8 +125,9 @@ final class ClaudeStatusProvider: ObservableObject {
             }
             var session = payload.session(id: fileID)
             session.subagentCount = Self.liveSubagents(in: agentsDir)
-            // 思考/输出中途按 Esc 不触发任何 hook，只在 transcript 末尾留下打断标记。
-            if session.status.isActive,
+            // 思考/输出中途按 Esc 不触发任何 hook，只在 Claude Code transcript 末尾留下打断标记。
+            if session.agent == .claude,
+               session.status.isActive,
                let updated = session.updatedAt, Date().timeIntervalSince(updated) > 3,
                let path = session.transcriptPath,
                interruptDetector.endsWithInterrupt(path: path) {
@@ -102,7 +137,49 @@ final class ClaudeStatusProvider: ObservableObject {
             }
             loaded.append(session)
         }
+
+        scheduleCodexRolloutScanIfNeeded()
+        mergeCodexRollouts(into: &loaded)
         apply(sessions: loaded)
+    }
+
+    private func scheduleCodexRolloutScanIfNeeded() {
+        let now = Date()
+        guard !codexRolloutScanning,
+              now.timeIntervalSince(lastCodexRolloutScan) >= Self.codexRolloutScanInterval else { return }
+        codexRolloutScanning = true
+        lastCodexRolloutScan = now
+        Task.detached(priority: .utility) {
+            let scanned = CodexRolloutStatusReader.scan()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.codexRolloutScanning = false
+                self.cachedCodexRollouts = scanned
+            }
+        }
+    }
+
+    // 合并 Codex 被动 rollout 会话：如果已有更新的 Codex hook 会话（同 id 或同 cwd），优先保留 hook 会话。
+    private func mergeCodexRollouts(into loaded: inout [ClaudeSession]) {
+        guard !cachedCodexRollouts.isEmpty else { return }
+        let hookCodex = loaded.filter { $0.agent == .codex }
+        for rollout in cachedCodexRollouts {
+            let rolloutUpdated = rollout.updatedAt ?? .distantPast
+            let shadowed = hookCodex.contains { existing in
+                let existingUpdated = existing.updatedAt ?? .distantPast
+                if existing.id == rollout.id && existingUpdated >= rolloutUpdated {
+                    return true
+                }
+                if let eCwd = existing.cwd, let rCwd = rollout.cwd, !eCwd.isEmpty, eCwd == rCwd,
+                   existingUpdated >= rolloutUpdated {
+                    return true
+                }
+                return false
+            }
+            if !shadowed {
+                loaded.append(rollout)
+            }
+        }
     }
 
     private let interruptDetector = TranscriptParser.InterruptDetector()
@@ -161,7 +238,7 @@ final class ClaudeStatusProvider: ObservableObject {
         var enriched = loaded.map { session -> ClaudeSession in
             var s = session
             s.lastResult = lastResults[s.id]
-            s.contextPercent = contextPercents[s.id]
+            s.contextPercent = contextPercents[s.id] ?? s.contextPercent
             return s
         }
         enriched.sort {
@@ -170,18 +247,31 @@ final class ClaudeStatusProvider: ObservableObject {
             }
             return ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
         }
-        sessions = enriched
+        allSessions = enriched
+        publishVisibleSessions()
+    }
 
-        // 主导会话决定收起态显示内容；无会话 = Claude Code 未运行。
-        if let top = enriched.first {
+    private func publishVisibleSessions() {
+        let visible: [ClaudeSession]
+        if let filter = agentFilter {
+            visible = allSessions.filter { $0.agent == filter }
+        } else {
+            visible = allSessions
+        }
+        sessions = visible
+
+        // 主导会话决定收起态与单会话卡片显示内容；无会话 = 未运行。
+        if let top = visible.first {
             status = top.status
             tool = top.tool
             detail = top.detail
+            dominantAgent = top.agent
             dominantToolStartedAt = top.toolStartedAt
         } else {
             status = .disconnected
             tool = nil
             detail = nil
+            dominantAgent = agentFilter ?? .claude
             dominantToolStartedAt = nil
         }
         if status != .running {
@@ -196,7 +286,7 @@ final class ClaudeStatusProvider: ObservableObject {
         let elapsed = taskStartedAt[session.id].map { Date().timeIntervalSince($0) } ?? 0
         var resultText = session.hookResult
 
-        if let path = session.transcriptPath {
+        if session.agent == .claude, let path = session.transcriptPath {
             let parsed = TranscriptParser.parse(path: path, sessionId: session.id)
             if let used = parsed.contextUsedTokens {
                 // 窗口大小 hook 拿不到：用量水位/模型名推断 1M，菜单开关可强制按 1M 算。
@@ -252,10 +342,13 @@ private struct SessionPayload: Decodable {
     let transcriptPath: String?
     let result: String?
     let errorType: String?
+    let agent: String?
+    let source: String?
 
     private enum CodingKeys: String, CodingKey {
         case status, tool, detail, updatedAt, toolStartedAt
         case sessionId, cwd, pid, transcriptPath, result, errorType
+        case agent, source
     }
 
     init(from decoder: Decoder) throws {
@@ -271,6 +364,8 @@ private struct SessionPayload: Decodable {
         transcriptPath = try container.decodeIfPresent(String.self, forKey: .transcriptPath)
         result = try container.decodeIfPresent(String.self, forKey: .result)
         errorType = try container.decodeIfPresent(String.self, forKey: .errorType)
+        agent = try container.decodeIfPresent(String.self, forKey: .agent)
+        source = try container.decodeIfPresent(String.self, forKey: .source)
     }
 
     private static func parseDate(_ raw: String?) -> Date? {
@@ -280,15 +375,24 @@ private struct SessionPayload: Decodable {
 
     var isStale: Bool {
         guard let updatedAt else { return true }
-        // 防止隔很久后仍显示上一次 Claude Code 会话的 Running/Thinking。
+        // 防止隔很久后仍显示上一次会话的 Running/Thinking。
         return Date().timeIntervalSince(updatedAt) > 30 * 60
     }
 
-    // hook 记录了 claude 进程 PID 时做存活检测；EPERM 也算活着（无权限但进程存在）。
+    // hook 记录了进程 PID 时做存活检测；EPERM 也算活着（无权限但进程存在）。
     var processAlive: Bool {
         guard let pid, pid > 0 else { return true }
         if kill(pid, 0) == 0 { return true }
         return errno == EPERM
+    }
+
+    private var resolvedAgent: AIAgentKind {
+        if let kind = AIAgentKind(looseRawValue: agent) { return kind }
+        if let src = source?.lowercased() {
+            if src.contains("codex") { return .codex }
+            if src.contains("antigravity") || src.contains("agy") { return .antigravity }
+        }
+        return .claude
     }
 
     func session(id: String) -> ClaudeSession {
@@ -304,7 +408,8 @@ private struct SessionPayload: Decodable {
             updatedAt: updatedAt,
             hookResult: result,
             cwd: cwd,
-            errorType: errorType
+            errorType: errorType,
+            agent: resolvedAgent
         )
     }
 }
