@@ -5,7 +5,8 @@ struct UsageWidget: View {
     @ObservedObject var usage: UsageProvider
     @ObservedObject var claude: ClaudeStatusProvider
     var titleAlignment: Alignment = .leading
-    @State private var showAgy3P = false
+    // Antigravity 内 Google 订阅包含 Gemini 与 Claude 两套额度池，可切换查看。
+    @State private var showAgyClaude = false
 
     var body: some View {
         WidgetCard(title: title, titleAlignment: titleAlignment) {
@@ -56,11 +57,11 @@ struct UsageWidget: View {
                     ZStack(alignment: .topTrailing) {
                         AIAgentIconView(
                             agent: agent,
-                            size: 12.5,
-                            color: selected ? .white : (hasData ? agent.tint : .white.opacity(0.46))
+                            size: 14,
+                            dimmed: !selected && !hasData
                         )
                         .frame(maxWidth: .infinity)
-                        .frame(height: 22)
+                        .frame(height: 23)
 
                         if hasData {
                             Circle()
@@ -72,7 +73,7 @@ struct UsageWidget: View {
                     }
                     .background(
                         Capsule()
-                            .fill(selected ? agent.tint.opacity(0.38) : .white.opacity(0.07))
+                            .fill(selected ? agent.tint.opacity(0.28) : .white.opacity(0.07))
                     )
                     .overlay(
                         Capsule()
@@ -277,11 +278,12 @@ struct UsageWidget: View {
     @ViewBuilder
     private var antigravityContent: some View {
         if let quota = usage.antigravityQuota, quota.hasRates {
-            let showing3P = quota.hasExtraRates && (showAgy3P || !quota.hasPrimaryOrSecondary)
-            let leftLabel = showing3P ? (quota.extraPrimaryLabel ?? "3P 5h") : quota.primaryLabel
-            let leftWindow = showing3P ? quota.extraPrimary : quota.primary
-            let rightLabel = showing3P ? (quota.extraSecondaryLabel ?? "3P 周") : quota.secondaryLabel
-            let rightWindow = showing3P ? quota.extraSecondary : quota.secondary
+            let showingClaude = quota.hasExtraRates && (showAgyClaude || !quota.hasPrimaryOrSecondary)
+            let leftLabel = showingClaude ? (quota.extraPrimaryLabel ?? "Claude 5h") : quota.primaryLabel
+            let leftWindow = showingClaude ? quota.extraPrimary : quota.primary
+            let rightLabel = showingClaude ? (quota.extraSecondaryLabel ?? "Claude 周") : quota.secondaryLabel
+            let rightWindow = showingClaude ? quota.extraSecondary : quota.secondary
+            let poolTint = showingClaude ? AIAgentKind.claude.tint : AIAgentKind.antigravity.tint
 
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 VStack(spacing: 5) {
@@ -290,16 +292,16 @@ struct UsageWidget: View {
                             label: leftLabel,
                             window: leftWindow,
                             now: context.date,
-                            tint: AIAgentKind.antigravity.tint
+                            tint: poolTint
                         )
                         RateRing(
                             label: rightLabel,
                             window: rightWindow,
                             now: context.date,
-                            tint: AIAgentKind.antigravity.tint
+                            tint: poolTint
                         )
                     }
-                    antigravityMetaLine(quota, showing3P: showing3P)
+                    antigravityMetaLine(quota, showingClaude: showingClaude)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -308,7 +310,7 @@ struct UsageWidget: View {
         }
     }
 
-    private func antigravityMetaLine(_ quota: AgentQuotaSnapshot, showing3P: Bool) -> some View {
+    private func antigravityMetaLine(_ quota: AgentQuotaSnapshot, showingClaude: Bool) -> some View {
         HStack(spacing: 4) {
             if let plan = quota.planName, !plan.isEmpty {
                 Text(plan)
@@ -324,19 +326,21 @@ struct UsageWidget: View {
             }
             Spacer(minLength: 2)
             if quota.hasPrimaryOrSecondary && quota.hasExtraRates {
+                let chipTint = showingClaude ? AIAgentKind.claude.tint : AIAgentKind.antigravity.tint
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) {
-                        showAgy3P.toggle()
+                        showAgyClaude.toggle()
                     }
                 } label: {
-                    Text(showing3P ? "3P ▸" : "Gemini ▸")
+                    Text(showingClaude ? "Claude ▸" : "Gemini ▸")
                         .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(AIAgentKind.antigravity.tint)
+                        .foregroundStyle(chipTint)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
-                        .background(Capsule().fill(AIAgentKind.antigravity.tint.opacity(0.2)))
+                        .background(Capsule().fill(chipTint.opacity(0.2)))
                 }
                 .buttonStyle(.plain)
+                .help("切换查看 Google 订阅内的 Gemini / Claude 额度")
             }
             Button {
                 usage.refreshSelectedAgentNow()

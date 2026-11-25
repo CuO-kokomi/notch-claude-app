@@ -38,8 +38,9 @@ fi
 cp install-claude-hooks.sh install-statusline.sh install-agent-hooks.sh NotchClaudeApp.app/Contents/Resources/
 chmod +x NotchClaudeApp.app/Contents/Resources/install-claude-hooks.sh NotchClaudeApp.app/Contents/Resources/install-statusline.sh NotchClaudeApp.app/Contents/Resources/install-agent-hooks.sh
 
-# ——— 内置离线词库（ECDICT 子集，17k 词 / 3.5MB）+ 许可证 ———
+# ——— 内置离线词库（ECDICT 子集，17k 词 / 3.5MB）+ 许可证 + AI 品牌图标 ———
 cp Resources/dictionary.sqlite3 Resources/ECDICT-LICENSE.txt NotchClaudeApp.app/Contents/Resources/
+cp -R Resources/icons NotchClaudeApp.app/Contents/Resources/icons
 
 # ——— 写入 Info.plist ———
 cat > NotchClaudeApp.app/Contents/Info.plist << 'PLIST'

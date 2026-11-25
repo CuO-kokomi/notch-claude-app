@@ -46,8 +46,16 @@ enum AIAgentKind: String, CaseIterable, Identifiable, Codable {
     var tint: Color {
         switch self {
         case .claude: Color(red: 0.85, green: 0.47, blue: 0.34)
-        case .codex: Color(red: 0.25, green: 0.82, blue: 0.62)
-        case .antigravity: Color(red: 0.45, green: 0.68, blue: 1.0)
+        case .codex: Color(red: 0.78, green: 0.83, blue: 0.94)
+        case .antigravity: Color(red: 0.36, green: 0.64, blue: 1.0)
+        }
+    }
+
+    var iconResourceName: String {
+        switch self {
+        case .claude: "agent-claude"
+        case .codex: "agent-codex"
+        case .antigravity: "agent-antigravity"
         }
     }
 
@@ -63,49 +71,59 @@ enum AIAgentKind: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-// 统一的紧凑 Agent 品牌图标（用于 AI 状态与用量卡片底部切换条，窄卡宽下清晰不截断）。
-struct AIAgentIconView: View {
-    let agent: AIAgentKind
-    var size: CGFloat = 12
-    var color: Color? = nil
+private enum AIAgentIconCache {
+    private static var cache: [String: NSImage] = [:]
+    private static let lock = NSLock()
 
-    private var resolvedColor: Color { color ?? agent.tint }
-
-    var body: some View {
-        switch agent {
-        case .claude:
-            ClaudeStarburstShape()
-                .stroke(resolvedColor, style: StrokeStyle(lineWidth: max(1.5, size * 0.14), lineCap: .round))
-                .frame(width: size, height: size)
-        case .codex:
-            Image(systemName: "terminal.fill")
-                .font(.system(size: size * 0.88, weight: .bold))
-                .foregroundStyle(resolvedColor)
-                .frame(width: size, height: size)
-        case .antigravity:
-            Image(systemName: "sparkles")
-                .font(.system(size: size * 0.92, weight: .bold))
-                .foregroundStyle(resolvedColor)
-                .frame(width: size, height: size)
+    static func image(for agent: AIAgentKind) -> NSImage? {
+        let name = agent.iconResourceName
+        lock.lock()
+        if let hit = cache[name] {
+            lock.unlock()
+            return hit
         }
+        lock.unlock()
+
+        let url: URL? = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "icons")
+            ?? Bundle.main.url(forResource: name, withExtension: "png")
+            ?? devResourceURL(name: name)
+
+        guard let url, let img = NSImage(contentsOf: url) else { return nil }
+        lock.lock()
+        cache[name] = img
+        lock.unlock()
+        return img
+    }
+
+    private static func devResourceURL(name: String) -> URL? {
+        let sourceDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let repoRoot = sourceDir.deletingLastPathComponent().deletingLastPathComponent()
+        let candidate = repoRoot.appendingPathComponent("Resources/icons/\(name).png")
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 }
 
-// Claude 标志性 8 芒星放射图形（极简矢量，小字号下边缘锐利清晰）。
-private struct ClaudeStarburstShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let outerR = min(rect.width, rect.height) * 0.46
-        let innerR = outerR * 0.22
-        for i in 0..<8 {
-            let angle = CGFloat(i) * (.pi / 4)
-            let p1 = CGPoint(x: center.x + cos(angle) * innerR, y: center.y + sin(angle) * innerR)
-            let p2 = CGPoint(x: center.x + cos(angle) * outerR, y: center.y + sin(angle) * outerR)
-            path.move(to: p1)
-            path.addLine(to: p2)
+// 统一的 AI 品牌图标（使用真实矢量渲染 PNG：Claude 珊瑚放射星、OpenAI Codex 编织花结、Antigravity 四色拱形 A）。
+struct AIAgentIconView: View {
+    let agent: AIAgentKind
+    var size: CGFloat = 14
+    var dimmed: Bool = false
+
+    var body: some View {
+        Group {
+            if let nsImage = AIAgentIconCache.image(for: agent) {
+                Image(nsImage: nsImage)
+                    .interpolation(.high)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Image(systemName: agent.symbolName)
+                    .font(.system(size: size * 0.85, weight: .bold))
+                    .foregroundStyle(agent.tint)
+            }
         }
-        return path
+        .frame(width: size, height: size)
+        .opacity(dimmed ? 0.52 : 1.0)
     }
 }
 
@@ -663,9 +681,9 @@ enum AntigravityQuotaReader {
             primary: gemini5h,
             secondaryLabel: "Gemini 周",
             secondary: geminiWeekly,
-            extraPrimaryLabel: thirdParty5h != nil ? "3P 5h" : nil,
+            extraPrimaryLabel: thirdParty5h != nil ? "Claude 5h" : nil,
             extraPrimary: thirdParty5h,
-            extraSecondaryLabel: thirdPartyWeekly != nil ? "3P 周" : nil,
+            extraSecondaryLabel: thirdPartyWeekly != nil ? "Claude 周" : nil,
             extraSecondary: thirdPartyWeekly,
             contextPercent: contextPercent,
             modelName: modelName,
@@ -808,9 +826,9 @@ enum AntigravityQuotaReader {
             primary: gemini5h,
             secondaryLabel: "Gemini 周",
             secondary: geminiWeekly,
-            extraPrimaryLabel: thirdParty5h != nil ? "3P 5h" : nil,
+            extraPrimaryLabel: thirdParty5h != nil ? "Claude 5h" : nil,
             extraPrimary: thirdParty5h,
-            extraSecondaryLabel: thirdPartyWeekly != nil ? "3P 周" : nil,
+            extraSecondaryLabel: thirdPartyWeekly != nil ? "Claude 周" : nil,
             extraSecondary: thirdPartyWeekly,
             planName: planName,
             sourceNote: "Antigravity 桌面同步",
@@ -853,7 +871,7 @@ enum AntigravityQuotaReader {
             agent: .antigravity,
             primaryLabel: "Gemini",
             primary: worstGemini,
-            secondaryLabel: "3P / Claude",
+            secondaryLabel: "Claude",
             secondary: worstThirdParty,
             planName: planName,
             sourceNote: "Antigravity 桌面同步",

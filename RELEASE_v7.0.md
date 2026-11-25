@@ -13,7 +13,7 @@ v6.0 让刘海成了会话入口，v7.0 让它更「知情」：额度还剩多�
 - **多 AI 用量额度切换**：「用量」组件支持一键切换 **Claude / Codex / AGY** 三个标签页：
   - **Claude Code**：statusline 透明桥读取 5 小时 / 7 天额度与实时上下文，超 5 分钟未更新时展开面板后台 `claude -p "/usage"` 兜底；5 小时用到 90% 发一次提醒。
   - **Codex**：优先被动解析 `~/.codex/sessions/**/rollout-*.jsonl` 里的 `rate_limits`（零凭据、零额外请求），支持手动刷新或开启在线刷新读取 `chatgpt.com/backend-api/wham/usage`。
-  - **Antigravity**：优先读取 `agy` CLI statusLine 桥（`~/.gemini/antigravity-cli/settings.json`），无 CLI 推送时自动按需通过本机只读桌面凭据同步 Antigravity 桌面版 `Gemini 5h / 周` 与 `3P 5h / 周` 配额（支持 Gemini / 3P 池切换及桌面同步开关）。
+  - **Antigravity**：优先读取 `agy` CLI statusLine 桥（`~/.gemini/antigravity-cli/settings.json`），无 CLI 推送时自动按需通过本机只读桌面凭据同步 Antigravity 桌面版 `Gemini 5h / 周` 与 Google 订阅内 `Claude 5h / 周` 配额（支持 Gemini / Claude 池切换及桌面同步开关）。
 
 ### 生词本 & 与翻译卡片联动（合并自「单词复习」）
 - **新增「生词本」组件卡片**：展示待背数、死磕区火焰数，中间内置**原位翻面快背卡**（点一下翻中文+播真人发音），底部直达录词 / 刘海闪卡 / 形近词 PK / 独立词库工作台；零迁移复用本机已有词库与音频缓存。

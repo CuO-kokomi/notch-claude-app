@@ -136,17 +136,17 @@ struct ClaudeStatusWidget: View {
                     if let agent {
                         AIAgentIconView(
                             agent: agent,
-                            size: 12.5,
-                            color: selected ? .white : (hasLive ? agent.tint : .white.opacity(0.45))
+                            size: 14,
+                            dimmed: !selected && !hasLive
                         )
                     } else {
                         Image(systemName: "square.grid.2x2.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(selected ? .white : .white.opacity(hasLive ? 0.72 : 0.45))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(selected ? .white : .white.opacity(hasLive ? 0.78 : 0.45))
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 22)
+                .frame(height: 23)
 
                 if let agent, hasLive {
                     Circle()
@@ -158,7 +158,7 @@ struct ClaudeStatusWidget: View {
             }
             .background(
                 Capsule()
-                    .fill(selected ? tint.opacity(agent == nil ? 0.24 : 0.38) : .white.opacity(0.07))
+                    .fill(selected ? tint.opacity(agent == nil ? 0.24 : 0.28) : .white.opacity(0.07))
             )
             .overlay(
                 Capsule()
@@ -172,12 +172,10 @@ struct ClaudeStatusWidget: View {
     private func agentBadge(_ agent: AIAgentKind, size: CGFloat = 14) -> some View {
         ZStack {
             Circle()
-                .fill(agent.tint)
+                .fill(.black.opacity(0.55))
             Circle()
-                .stroke(.black.opacity(0.65), lineWidth: 1)
-            Text(agent.badgeLetter)
-                .font(.system(size: size * 0.62, weight: .black, design: .rounded))
-                .foregroundStyle(.black.opacity(0.85))
+                .stroke(.white.opacity(0.16), lineWidth: 0.75)
+            AIAgentIconView(agent: agent, size: size * 0.78)
         }
         .frame(width: size, height: size)
     }
