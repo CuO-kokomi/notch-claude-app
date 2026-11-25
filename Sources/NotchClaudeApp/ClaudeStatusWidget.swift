@@ -107,20 +107,21 @@ struct ClaudeStatusWidget: View {
         }
     }
 
-    // MARK: - 紧凑型 Agent 筛选条（全部 / Claude / Codex / AGY）
+    // MARK: - 图标式 Agent 筛选条（全部 / Claude / Codex / AGY，窄卡宽下清晰不截断）
 
     private var agentFilterBar: some View {
-        HStack(spacing: 3) {
-            agentFilterPill(label: "全部", agent: nil, tint: .white)
+        HStack(spacing: 4) {
+            agentFilterButton(agent: nil)
             ForEach(AIAgentKind.allCases) { agent in
-                agentFilterPill(label: agent.shortName, agent: agent, tint: agent.tint)
+                agentFilterButton(agent: agent)
             }
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func agentFilterPill(label: String, agent: AIAgentKind?, tint: Color) -> some View {
+    private func agentFilterButton(agent: AIAgentKind?) -> some View {
         let selected = claude.agentFilter == agent
+        let tint = agent?.tint ?? .white
         let hasLive: Bool = {
             guard let agent else { return !claude.allSessions.isEmpty }
             return claude.hasActiveSession(for: agent)
@@ -130,31 +131,42 @@ struct ClaudeStatusWidget: View {
                 claude.agentFilter = agent
             }
         } label: {
-            HStack(spacing: 2) {
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if let agent {
+                        AIAgentIconView(
+                            agent: agent,
+                            size: 12.5,
+                            color: selected ? .white : (hasLive ? agent.tint : .white.opacity(0.45))
+                        )
+                    } else {
+                        Image(systemName: "square.grid.2x2.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(selected ? .white : .white.opacity(hasLive ? 0.72 : 0.45))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 22)
+
                 if let agent, hasLive {
                     Circle()
-                        .fill(agent.tint)
-                        .frame(width: 4, height: 4)
+                        .fill(selected ? .white : agent.tint)
+                        .frame(width: 4.5, height: 4.5)
+                        .padding(.top, 3)
+                        .padding(.trailing, 4)
                 }
-                Text(label)
-                    .font(.system(size: 8.5, weight: selected ? .bold : .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
             }
-            .foregroundStyle(selected ? .white : .white.opacity(hasLive ? 0.68 : 0.42))
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2.5)
-            .frame(maxWidth: .infinity)
             .background(
                 Capsule()
-                    .fill(selected ? tint.opacity(agent == nil ? 0.22 : 0.34) : .white.opacity(0.06))
+                    .fill(selected ? tint.opacity(agent == nil ? 0.24 : 0.38) : .white.opacity(0.07))
             )
             .overlay(
                 Capsule()
-                    .stroke(selected ? tint.opacity(0.55) : .clear, lineWidth: 0.75)
+                    .stroke(selected ? tint.opacity(0.62) : .clear, lineWidth: 0.9)
             )
         }
         .buttonStyle(.plain)
+        .help(agent?.displayName ?? "全部 AI")
     }
 
     private func agentBadge(_ agent: AIAgentKind, size: CGFloat = 14) -> some View {
@@ -246,12 +258,12 @@ struct ClaudeStatusWidget: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(claude.status.displayText)
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: 15.5, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Text(secondaryText(agent: activeAgent))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.56))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.64))
                         .lineLimit(2)
                 }
             }
@@ -259,15 +271,15 @@ struct ClaudeStatusWidget: View {
             if claude.status == .waiting || claude.status == .error,
                let result = session?.lastResult {
                 Text(result)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.78))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.82))
                     .lineLimit(2)
                     .truncationMode(.tail)
             }
             // 悬停时提示可点：整张卡片点一下就跳回这个会话的终端。
             Text(hoveredID != nil ? "点击跳到终端 ↗" : actionText(agent: activeAgent))
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(hoveredID != nil ? .white.opacity(0.85) : claude.status.color)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(hoveredID != nil ? .white.opacity(0.88) : claude.status.color)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
@@ -322,13 +334,13 @@ struct ClaudeStatusWidget: View {
                             .frame(width: 7, height: 7)
                         agentBadge(session.agent, size: 13)
                         Text(session.projectName ?? String(session.id.prefix(8)))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.94))
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Text(hoveredID == session.id ? "跳到终端 ↗" : sessionRowText(session))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(hoveredID == session.id ? .white.opacity(0.85) : session.status.color)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(hoveredID == session.id ? .white.opacity(0.88) : session.status.color)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 4)
@@ -344,8 +356,8 @@ struct ClaudeStatusWidget: View {
             }
             if claude.sessions.count > 3 {
                 Text("+\(claude.sessions.count - 3) 个会话")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
             }
         }
     }

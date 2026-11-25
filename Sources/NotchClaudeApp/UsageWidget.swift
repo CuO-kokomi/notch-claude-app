@@ -27,8 +27,9 @@ struct UsageWidget: View {
         }
     }
 
-    // 数据超过 10 分钟没更新，标题上注明读数时间。
+    // 标题标明当前查看的 Agent；数据超过 10 分钟没更新时附上读数时间。
     private var title: String {
+        let base = "\(usage.selectedAgent.shortName) 用量"
         let updated: Date? = {
             switch usage.selectedAgent {
             case .claude: return usage.rateUpdatedAt
@@ -36,14 +37,14 @@ struct UsageWidget: View {
             case .antigravity: return usage.antigravityQuota?.updatedAt
             }
         }()
-        guard let updated, Date().timeIntervalSince(updated) > 600 else { return "用量" }
-        return "用量 · \(SessionHistoryProvider.timeAgo(updated))"
+        guard let updated, Date().timeIntervalSince(updated) > 600 else { return base }
+        return "\(base) · \(SessionHistoryProvider.timeAgo(updated))"
     }
 
-    // MARK: - 顶部 / 底部 3 段 Agent 切换条
+    // MARK: - 底部 3 段图标切换条（与 AI 状态卡片统一，窄卡宽下清晰不截断）
 
     private var agentSwitcherBar: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             ForEach(AIAgentKind.allCases) { agent in
                 let selected = usage.selectedAgent == agent
                 let hasData = usage.hasFreshQuota(for: agent)
@@ -52,31 +53,34 @@ struct UsageWidget: View {
                         usage.selectedAgent = agent
                     }
                 } label: {
-                    HStack(spacing: 2.5) {
+                    ZStack(alignment: .topTrailing) {
+                        AIAgentIconView(
+                            agent: agent,
+                            size: 12.5,
+                            color: selected ? .white : (hasData ? agent.tint : .white.opacity(0.46))
+                        )
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 22)
+
                         if hasData {
                             Circle()
-                                .fill(agent.tint)
-                                .frame(width: 4, height: 4)
+                                .fill(selected ? .white : agent.tint)
+                                .frame(width: 4.5, height: 4.5)
+                                .padding(.top, 3)
+                                .padding(.trailing, 5)
                         }
-                        Text(agent.shortName)
-                            .font(.system(size: 8.5, weight: selected ? .bold : .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.78)
                     }
-                    .foregroundStyle(selected ? .white : .white.opacity(hasData ? 0.68 : 0.44))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2.5)
-                    .frame(maxWidth: .infinity)
                     .background(
                         Capsule()
-                            .fill(selected ? agent.tint.opacity(0.32) : .white.opacity(0.06))
+                            .fill(selected ? agent.tint.opacity(0.38) : .white.opacity(0.07))
                     )
                     .overlay(
                         Capsule()
-                            .stroke(selected ? agent.tint.opacity(0.58) : .clear, lineWidth: 0.75)
+                            .stroke(selected ? agent.tint.opacity(0.62) : .clear, lineWidth: 0.9)
                     )
                 }
                 .buttonStyle(.plain)
+                .help(agent.displayName)
             }
         }
         .frame(maxWidth: .infinity)
@@ -128,9 +132,9 @@ struct UsageWidget: View {
                         .lineLimit(1)
                 }
             }
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: 11, weight: .semibold))
             .lineLimit(1)
-            .minimumScaleFactor(0.78)
+            .minimumScaleFactor(0.8)
         }
     }
 
@@ -147,11 +151,11 @@ struct UsageWidget: View {
         VStack(spacing: 5) {
             Image(systemName: "gauge.with.dots.needle.33percent")
                 .font(.system(size: 20))
-                .foregroundStyle(AIAgentKind.claude.tint.opacity(0.75))
+                .foregroundStyle(AIAgentKind.claude.tint.opacity(0.78))
             Text(claudeEmptyText)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.52))
+                .foregroundStyle(.white.opacity(0.64))
                 .lineLimit(2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -212,32 +216,30 @@ struct UsageWidget: View {
             .buttonStyle(.plain)
             .help("立即刷新 Codex 配额")
         }
-        .font(.system(size: 10, weight: .semibold))
+        .font(.system(size: 11, weight: .semibold))
         .lineLimit(1)
-        .minimumScaleFactor(0.75)
+        .minimumScaleFactor(0.8)
     }
 
     private var codexEmptyState: some View {
-        VStack(spacing: 5) {
-            Image(systemName: AIAgentKind.codex.symbolName)
-                .font(.system(size: 18))
-                .foregroundStyle(AIAgentKind.codex.tint.opacity(0.8))
+        VStack(spacing: 6) {
+            AIAgentIconView(agent: .codex, size: 19)
             Text(codexEmptyHint)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.52))
+                .foregroundStyle(.white.opacity(0.66))
                 .lineLimit(2)
-                .minimumScaleFactor(0.82)
+                .minimumScaleFactor(0.84)
             HStack(spacing: 5) {
                 Button {
                     usage.refreshSelectedAgentNow()
                 } label: {
                     Text(usage.codexRefreshing ? "刷新中…" : "刷新")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.86))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(.white.opacity(0.12)))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(.white.opacity(0.14)))
                 }
                 .buttonStyle(.plain)
 
@@ -245,13 +247,13 @@ struct UsageWidget: View {
                     usage.codexOnlineRefreshEnabled.toggle()
                 } label: {
                     Text(usage.codexOnlineRefreshEnabled ? "在线开" : "在线关")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(usage.codexOnlineRefreshEnabled ? .black.opacity(0.85) : .white.opacity(0.7))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(usage.codexOnlineRefreshEnabled ? .black.opacity(0.85) : .white.opacity(0.76))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
                         .background(
                             Capsule()
-                                .fill(usage.codexOnlineRefreshEnabled ? AIAgentKind.codex.tint.opacity(0.9) : .white.opacity(0.08))
+                                .fill(usage.codexOnlineRefreshEnabled ? AIAgentKind.codex.tint.opacity(0.9) : .white.opacity(0.1))
                         )
                 }
                 .buttonStyle(.plain)
@@ -328,11 +330,11 @@ struct UsageWidget: View {
                     }
                 } label: {
                     Text(showing3P ? "3P ▸" : "Gemini ▸")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(AIAgentKind.antigravity.tint)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
-                        .background(Capsule().fill(AIAgentKind.antigravity.tint.opacity(0.18)))
+                        .background(Capsule().fill(AIAgentKind.antigravity.tint.opacity(0.2)))
                 }
                 .buttonStyle(.plain)
             }
@@ -340,38 +342,36 @@ struct UsageWidget: View {
                 usage.refreshSelectedAgentNow()
             } label: {
                 Image(systemName: usage.antigravityRefreshing ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.62))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
             }
             .buttonStyle(.plain)
             .help("立即刷新 Antigravity 配额")
         }
-        .font(.system(size: 10, weight: .semibold))
+        .font(.system(size: 11, weight: .semibold))
         .lineLimit(1)
-        .minimumScaleFactor(0.75)
+        .minimumScaleFactor(0.8)
     }
 
     private var antigravityEmptyState: some View {
-        VStack(spacing: 5) {
-            Image(systemName: AIAgentKind.antigravity.symbolName)
-                .font(.system(size: 18))
-                .foregroundStyle(AIAgentKind.antigravity.tint.opacity(0.8))
+        VStack(spacing: 6) {
+            AIAgentIconView(agent: .antigravity, size: 19)
             Text(antigravityEmptyHint)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.52))
+                .foregroundStyle(.white.opacity(0.66))
                 .lineLimit(2)
-                .minimumScaleFactor(0.82)
+                .minimumScaleFactor(0.84)
             HStack(spacing: 5) {
                 Button {
                     usage.refreshSelectedAgentNow()
                 } label: {
                     Text(usage.antigravityRefreshing ? "刷新中…" : "刷新")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.86))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(.white.opacity(0.12)))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(.white.opacity(0.14)))
                 }
                 .buttonStyle(.plain)
 
@@ -379,13 +379,13 @@ struct UsageWidget: View {
                     usage.antigravityDesktopSyncEnabled.toggle()
                 } label: {
                     Text(usage.antigravityDesktopSyncEnabled ? "桌面开" : "桌面关")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(usage.antigravityDesktopSyncEnabled ? .black.opacity(0.85) : .white.opacity(0.7))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(usage.antigravityDesktopSyncEnabled ? .black.opacity(0.85) : .white.opacity(0.76))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
                         .background(
                             Capsule()
-                                .fill(usage.antigravityDesktopSyncEnabled ? AIAgentKind.antigravity.tint.opacity(0.9) : .white.opacity(0.08))
+                                .fill(usage.antigravityDesktopSyncEnabled ? AIAgentKind.antigravity.tint.opacity(0.9) : .white.opacity(0.1))
                         )
                 }
                 .buttonStyle(.plain)
@@ -427,18 +427,18 @@ private struct RateRing: View {
                     .monospacedDigit()
                     .foregroundStyle(.white)
             }
-            .frame(width: 50, height: 50)
+            .frame(width: 48, height: 48)
             Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.74))
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.88))
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.82)
             Text(window?.resetText(now: now) ?? "无数据")
-                .font(.system(size: 9.5, weight: .medium))
+                .font(.system(size: 10.5, weight: .medium))
                 .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.62))
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.78)
         }
         .frame(maxWidth: .infinity)
     }

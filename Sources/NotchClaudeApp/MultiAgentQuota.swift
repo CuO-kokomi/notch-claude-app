@@ -37,7 +37,7 @@ enum AIAgentKind: String, CaseIterable, Identifiable, Codable {
 
     var symbolName: String {
         switch self {
-        case .claude: "brain.head.profile"
+        case .claude: "sparkle"
         case .codex: "terminal.fill"
         case .antigravity: "sparkles"
         }
@@ -60,6 +60,52 @@ enum AIAgentKind: String, CaseIterable, Identifiable, Codable {
         case "antigravity", "agy", "gemini": self = .antigravity
         default: return nil
         }
+    }
+}
+
+// 统一的紧凑 Agent 品牌图标（用于 AI 状态与用量卡片底部切换条，窄卡宽下清晰不截断）。
+struct AIAgentIconView: View {
+    let agent: AIAgentKind
+    var size: CGFloat = 12
+    var color: Color? = nil
+
+    private var resolvedColor: Color { color ?? agent.tint }
+
+    var body: some View {
+        switch agent {
+        case .claude:
+            ClaudeStarburstShape()
+                .stroke(resolvedColor, style: StrokeStyle(lineWidth: max(1.5, size * 0.14), lineCap: .round))
+                .frame(width: size, height: size)
+        case .codex:
+            Image(systemName: "terminal.fill")
+                .font(.system(size: size * 0.88, weight: .bold))
+                .foregroundStyle(resolvedColor)
+                .frame(width: size, height: size)
+        case .antigravity:
+            Image(systemName: "sparkles")
+                .font(.system(size: size * 0.92, weight: .bold))
+                .foregroundStyle(resolvedColor)
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+// Claude 标志性 8 芒星放射图形（极简矢量，小字号下边缘锐利清晰）。
+private struct ClaudeStarburstShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let outerR = min(rect.width, rect.height) * 0.46
+        let innerR = outerR * 0.22
+        for i in 0..<8 {
+            let angle = CGFloat(i) * (.pi / 4)
+            let p1 = CGPoint(x: center.x + cos(angle) * innerR, y: center.y + sin(angle) * innerR)
+            let p2 = CGPoint(x: center.x + cos(angle) * outerR, y: center.y + sin(angle) * outerR)
+            path.move(to: p1)
+            path.addLine(to: p2)
+        }
+        return path
     }
 }
 

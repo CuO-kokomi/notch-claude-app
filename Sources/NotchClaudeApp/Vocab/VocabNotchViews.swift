@@ -35,12 +35,14 @@ struct VocabWidget: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text("\(db.dueCount)")
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(db.dueCount > 0 ? VocabAccent : .white)
                     Text("待背")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.56))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .lineLimit(1)
+                        .fixedSize()
 
                     Spacer(minLength: 2)
 
@@ -52,17 +54,19 @@ struct VocabWidget: View {
                                 userInfo: ["stubbornOnly": true]
                             )
                         } label: {
-                            HStack(spacing: 2) {
+                            HStack(spacing: 3) {
                                 Image(systemName: "flame.fill")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(.system(size: 10, weight: .bold))
                                 Text("\(db.stubbornCount)")
-                                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
                                     .monospacedDigit()
+                                    .lineLimit(1)
                             }
+                            .fixedSize()
                             .foregroundStyle(.orange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.orange.opacity(0.18), in: Capsule())
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(.orange.opacity(0.2), in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .help("死磕区单练 (\(db.stubbornCount) 词)")
@@ -74,33 +78,34 @@ struct VocabWidget: View {
                         withAnimation(.easeOut(duration: 0.14)) { peekRevealed.toggle() }
                         if peekRevealed { VocabAudioService.shared.play(word: word.word) }
                     } label: {
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 4) {
                                 Text(word.word)
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.92))
+                                    .font(.system(size: 14.5, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.95))
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                 Spacer(minLength: 2)
                                 Image(systemName: peekRevealed ? "eye.fill" : "eye.slash")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.white.opacity(0.38))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.white.opacity(0.48))
                             }
                             Text(peekRevealed ? (word.definition.isEmpty ? "暂无释义" : word.definition) : "点击翻面 · 听发音")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(peekRevealed ? VocabAccent.opacity(0.95) : .white.opacity(0.42))
-                                .lineLimit(1)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(peekRevealed ? VocabAccent : .white.opacity(0.58))
+                                .lineLimit(peekRevealed ? 2 : 1)
                         }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .onChange(of: word.id) { _, _ in peekRevealed = false }
                 } else {
                     Text("按 ⌥Space 极速录词")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.48))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.6))
                 }
 
                 Spacer(minLength: 1)
@@ -123,10 +128,10 @@ struct VocabWidget: View {
                         NotificationCenter.default.post(name: .notchOpenVocabWorkbench, object: nil)
                     } label: {
                         Image(systemName: "macwindow")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.76))
-                            .frame(width: 24, height: 22)
-                            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.82))
+                            .frame(width: 26, height: 24)
+                            .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .help("打开生词工作台")
@@ -138,12 +143,14 @@ struct VocabWidget: View {
     private func actionChip(_ title: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(tint ?? .white.opacity(0.86))
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tint ?? .white.opacity(0.9))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
                 .frame(maxWidth: .infinity)
-                .frame(height: 22)
+                .frame(height: 24)
                 .background(
-                    (tint?.opacity(0.18) ?? .white.opacity(0.10)),
+                    (tint?.opacity(0.20) ?? .white.opacity(0.11)),
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
         }
