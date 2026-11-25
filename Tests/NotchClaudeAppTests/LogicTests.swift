@@ -269,6 +269,50 @@ final class TranslationLogicTests: XCTestCase {
         XCTAssertTrue(diff.contains { $0.isDifferent && $0.text == "i" })
     }
 
+    // 自适应形近词 PK：17k 词典动态找形近双胞胎（过滤词形变化）+ 错题/死磕词置顶 + 熟题冷却。
+    @MainActor
+    func testSmartPKEngineDistractorsAndPriority() throws {
+        let harassTwins = LocalDictionary.findConfusableDistractors(for: "harass", limit: 3)
+        XCTAssertFalse(harassTwins.isEmpty)
+        XCTAssertFalse(harassTwins.contains { $0.word.lowercased() == "harasses" || $0.word.lowercased() == "harassed" })
+
+        let traitTwins = LocalDictionary.findConfusableDistractors(for: "trait", limit: 3)
+        XCTAssertFalse(traitTwins.isEmpty)
+        XCTAssertFalse(traitTwins.contains { $0.word.lowercased() == "traits" })
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("notch-pk-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = VocabDatabaseManager(userDatabaseURL: dir.appendingPathComponent("pk.sqlite3"))
+
+        // 连续两次录 harass 使其进入死磕区（不在内置 237 精选表里，必须靠 17k 词典动态配对）。
+        db.insertOrEncounter(word: "harass")
+        db.insertOrEncounter(word: "harass")
+        db.insertOrEncounter(word: "trait")
+
+        // 记录一对精选词答错，验证会以「错题回炉」排到前排。
+        db.recordPKResult(wordA: "adapt", wordB: "adopt", correct: false)
+        // 记录另一对精选词连对 2 次，进入冷却期。
+        db.recordPKResult(wordA: "compliment", wordB: "complement", correct: true)
+        db.recordPKResult(wordA: "compliment", wordB: "complement", correct: true)
+
+        let smartQueue = db.buildPKQueue(mode: .smart)
+        XCTAssertFalse(smartQueue.isEmpty)
+        // 第一题必须是死磕词 harass（动态配对）或错题回炉。
+        let first = try XCTUnwrap(smartQueue.first)
+        XCTAssertTrue(first.origin == .stubborn || first.origin == .wrongRetry)
+        XCTAssertTrue(smartQueue.prefix(4).contains { $0.anchorWordLower == "harass" && $0.isDynamicPair })
+        XCTAssertTrue(smartQueue.prefix(4).contains { $0.pairKey == "adapt|adopt" && $0.origin == .wrongRetry })
+        // 冷却中的 compliment|complement 不应该排在前面。
+        if let coolIdx = smartQueue.firstIndex(where: { $0.pairKey == "complement|compliment" }) {
+            XCTAssertGreaterThan(coolIdx, 50)
+        }
+
+        let userOnly = db.buildPKQueue(mode: .userVocab)
+        XCTAssertEqual(userOnly.count, 2)
+        XCTAssertEqual(userOnly.first?.anchorWordLower, "harass")
+    }
+
     // 多 AI 额度与状态解析：Codex rollout / wham API / Antigravity statusline。
     func testCodexAndAntigravityParsers() throws {
         let now = Date(timeIntervalSince1970: 1_760_000_000)

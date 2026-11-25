@@ -178,6 +178,224 @@ enum LocalDictionary {
         return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : 0
     }
 
+    // MARK: - 动态形近干扰词检索（从 1.7 万离线词典为任意生词匹配最像的“双胞胎”）
+
+    private static var distractorCache: [String: [DictionaryEntry]] = [:]
+
+    /// 为目标单词从内置 17k 词典查找形近干扰词：
+    /// 排除同词根/词形变化与同义拼写变体，优先编辑距离 1–2、首尾字母相同、词性一致的高频词。
+    static func findConfusableDistractors(
+        for rawWord: String,
+        preferredPOS: String = "",
+        targetDefinition: String = "",
+        excluding: Set<String> = [],
+        limit: Int = 3
+    ) -> [DictionaryEntry] {
+        let clean = rawWord.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard clean.count >= 3, clean.allSatisfy({ $0.isASCII && $0.isLetter }) else { return [] }
+
+        let baseCandidates: [DictionaryEntry]
+        lock.lock()
+        if let cached = distractorCache[clean] {
+            baseCandidates = cached
+            lock.unlock()
+        } else {
+            let computed = computeConfusableDistractorsLocked(
+                target: clean,
+                preferredPOS: preferredPOS,
+                targetDefinition: targetDefinition
+            )
+            distractorCache[clean] = computed
+            baseCandidates = computed
+            lock.unlock()
+        }
+
+        if excluding.isEmpty {
+            return Array(baseCandidates.prefix(limit))
+        }
+        let lowerExcluded = Set(excluding.map { $0.lowercased() })
+        return Array(baseCandidates.filter { !lowerExcluded.contains($0.word.lowercased()) }.prefix(limit))
+    }
+
+    /// 调用方需持有 lock。
+    private static func computeConfusableDistractorsLocked(
+        target: String,
+        preferredPOS: String,
+        targetDefinition: String
+    ) -> [DictionaryEntry] {
+        guard let db = openLocked() else { return [] }
+        let targetEntry = lookupLocked(target)
+        let targetLemma = (targetEntry?.lemma.isEmpty == false ? targetEntry!.lemma : target).lowercased()
+        let effectivePOS = preferredPOS.isEmpty ? (targetEntry?.pos ?? "") : preferredPOS
+        let effectiveDef = targetDefinition.isEmpty ? (targetEntry?.definition ?? "") : targetDefinition
+
+        let len = target.count
+        let minLen = max(3, len - 2)
+        let maxLen = len + 2
+        let firstPrefix = String(target.prefix(1)) + "%"
+        let lastSuffix = len >= 4 ? "%" + String(target.suffix(2)) : firstPrefix
+
+        // SQL 预筛：同首字母 或 同后两位字母（能覆盖 affect/effect、eminent/imminent 等），且长度相近。
+        let sql = """
+            SELECT word, phonetic, pos, definition, lemma, exam_tag
+            FROM dictionary
+            WHERE length(word) BETWEEN ?1 AND ?2
+              AND (word LIKE ?3 COLLATE NOCASE OR word LIKE ?4 COLLATE NOCASE)
+              AND word NOT LIKE '% %'
+              AND word NOT LIKE '%-%'
+              AND COALESCE(definition, '') != '';
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_int(stmt, 1, Int32(minLen))
+        sqlite3_bind_int(stmt, 2, Int32(maxLen))
+        _ = firstPrefix.withCString { sqlite3_bind_text(stmt, 3, $0, -1, transient) }
+        _ = lastSuffix.withCString { sqlite3_bind_text(stmt, 4, $0, -1, transient) }
+
+        func text(_ col: Int32) -> String {
+            sqlite3_column_text(stmt, col).map { String(cString: $0) } ?? ""
+        }
+
+        let targetFirst = target.first
+        let targetLast = target.last
+        let targetPOSParts = normalizedPOSTokens(effectivePOS)
+        let targetDefFragments = chineseMeaningTokens(effectiveDef)
+
+        var scored: [(score: Int, entry: DictionaryEntry)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let word = text(0).trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = word.lowercased()
+            guard lower != target,
+                  lower.allSatisfy({ $0.isASCII && $0.isLetter }) else { continue }
+
+            let def = text(3).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !def.isEmpty, !isInflectionOnlyDefinition(def) else { continue }
+
+            let lemma = text(4).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !lemma.isEmpty && (lemma == targetLemma || lemma == target) { continue }
+            if targetLemma == lower { continue }
+            if isTrivialInflection(target, lower) { continue }
+
+            let dist = levenshteinDistance(target, lower)
+            let maxAllowedDist = len <= 4 ? 1 : (len <= 7 ? 2 : 3)
+            guard dist >= 1 && dist <= maxAllowedDist else { continue }
+            // 长词若距离为 3，必须共享前 2 字母或后 3 字母，避免拉出长得不像的词。
+            if dist == 3 {
+                let sameHead = target.prefix(2) == lower.prefix(2)
+                let sameTail = target.suffix(3) == lower.suffix(3)
+                guard sameHead || sameTail else { continue }
+            }
+
+            // 剔除英美拼写变体或高度同义词（否则两选项中文释义都能对上题目）。
+            if !targetDefFragments.isEmpty {
+                let candFragments = chineseMeaningTokens(def)
+                if !candFragments.isEmpty && !targetDefFragments.isDisjoint(with: candFragments) {
+                    continue
+                }
+            }
+
+            let pos = text(2)
+            let tag = text(5)
+
+            // 越低越像、越适合当 PK 干扰项。
+            var score = dist * 30
+            if lower.first == targetFirst { score -= 12 }
+            if lower.last == targetLast { score -= 10 }
+            if lower.count == len { score -= 6 }
+            if target.prefix(3) == lower.prefix(3) { score -= 8 }
+            if len >= 4 && target.suffix(2) == lower.suffix(2) { score -= 5 }
+            if !targetPOSParts.isEmpty && !targetPOSParts.isDisjoint(with: normalizedPOSTokens(pos)) {
+                score -= 10
+            }
+            if !tag.isEmpty { score -= 6 }
+
+            let entry = DictionaryEntry(
+                word: word,
+                phonetic: text(1),
+                pos: pos,
+                definition: def,
+                lemma: lemma,
+                tag: tag
+            )
+            scored.append((score, entry))
+        }
+
+        scored.sort { a, b in
+            if a.score != b.score { return a.score < b.score }
+            return a.entry.word < b.entry.word
+        }
+        return Array(scored.prefix(8).map(\.entry))
+    }
+
+    private static func isInflectionOnlyDefinition(_ def: String) -> Bool {
+        let markers = ["的过去式", "的过去分词", "的现在分词", "的复数", "的第三人称单数", "的比较级", "的最高级"]
+        return markers.contains { def.contains($0) }
+    }
+
+    private static func isTrivialInflection(_ a: String, _ b: String) -> Bool {
+        let shorter = a.count <= b.count ? a : b
+        let longer = a.count <= b.count ? b : a
+        if longer.hasPrefix(shorter) {
+            let suffix = String(longer.dropFirst(shorter.count))
+            if ["s", "es", "d", "ed", "ing", "er", "est", "ly", "r", "n"].contains(suffix) {
+                return true
+            }
+        }
+        // 处理 y → ies / ied / ier，以及去 e 加 ing / ed
+        if shorter.hasSuffix("y") {
+            let stem = String(shorter.dropLast())
+            if longer == stem + "ies" || longer == stem + "ied" || longer == stem + "ier" {
+                return true
+            }
+        }
+        if shorter.hasSuffix("e") {
+            let stem = String(shorter.dropLast())
+            if longer == stem + "ing" || longer == stem + "ed" || longer == stem + "er" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func normalizedPOSTokens(_ pos: String) -> Set<String> {
+        let parts = pos.lowercased()
+            .replacingOccurrences(of: "vt.", with: "v.")
+            .replacingOccurrences(of: "vi.", with: "v.")
+            .components(separatedBy: CharacterSet(charactersIn: "/ ,;，；"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return Set(parts)
+    }
+
+    private static func chineseMeaningTokens(_ def: String) -> Set<String> {
+        let separators = CharacterSet(charactersIn: "；;，,。、（）()[]【】/ ")
+        let pieces = def.components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 2 }
+        return Set(pieces)
+    }
+
+    private static func levenshteinDistance(_ s1: String, _ s2: String) -> Int {
+        let a = Array(s1)
+        let b = Array(s2)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var prev = Array(0...b.count)
+        var curr = Array(repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            curr[0] = i
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &curr)
+        }
+        return prev[b.count]
+    }
+
     /// 词形还原候选（参考「单词复习」的 MorphologyAndRadar）：
     /// 依次尝试原词、去后缀、补 e、双写辅音还原、-ied → -y、-ies → -y 等。
     static func candidateLemmas(_ raw: String) -> [String] {

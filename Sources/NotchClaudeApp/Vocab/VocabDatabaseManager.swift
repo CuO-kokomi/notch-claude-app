@@ -241,6 +241,26 @@ final class VocabDatabaseManager: ObservableObject {
                 setSchemaVersion(version)
             }
         }
+
+        if version < 3 {
+            let pkSQL = """
+            CREATE TABLE IF NOT EXISTS pk_stats (
+                pair_key TEXT PRIMARY KEY,
+                word_a TEXT NOT NULL,
+                word_b TEXT NOT NULL,
+                wrong_count INTEGER DEFAULT 0,
+                correct_count INTEGER DEFAULT 0,
+                correct_streak INTEGER DEFAULT 0,
+                last_seen_at TEXT,
+                next_due_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_pk_due ON pk_stats(next_due_at);
+            """
+            if sqlite3_exec(db, pkSQL, nil, nil, nil) == SQLITE_OK {
+                version = 3
+                setSchemaVersion(version)
+            }
+        }
     }
 
     // MARK: - 重载发布数据
@@ -771,7 +791,7 @@ final class VocabDatabaseManager: ObservableObject {
         reloadAllData()
     }
 
-    // MARK: - 形近词雷达
+    // MARK: - 形近词雷达与 PK 错题记忆
 
     func findConfusablesInLibrary(for targetWord: String) -> [WordItem] {
         let lower = targetWord.lowercased()
@@ -779,6 +799,93 @@ final class VocabDatabaseManager: ObservableObject {
             $0.word.lowercased() != lower &&
             VocabMorphology.areConfusable($0.word, targetWord)
         }
+    }
+
+    func fetchPKStats() -> [String: VocabPKStat] {
+        guard let db = userDb else { return [:] }
+        let sql = """
+        SELECT pair_key, word_a, word_b, wrong_count, correct_count, correct_streak, last_seen_at, next_due_at
+        FROM pk_stats;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+
+        var result: [String: VocabPKStat] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let key = columnText(stmt, 0)
+            guard !key.isEmpty else { continue }
+            result[key] = VocabPKStat(
+                pairKey: key,
+                wordA: columnText(stmt, 1),
+                wordB: columnText(stmt, 2),
+                wrongCount: Int(sqlite3_column_int(stmt, 3)),
+                correctCount: Int(sqlite3_column_int(stmt, 4)),
+                correctStreak: Int(sqlite3_column_int(stmt, 5)),
+                lastSeenAt: Self.decodeDate(columnOptionalText(stmt, 6)),
+                nextDueAt: Self.decodeDate(columnOptionalText(stmt, 7))
+            )
+        }
+        return result
+    }
+
+    /// 记录一次形近词 PK 作答结果：
+    /// - 答错：清零连对并立刻到期，下次与本轮都会优先回炉；
+    /// - 答对：按连对次数递增冷却期（12 小时 → 3 天 → 7 天 → 14 天），熟题自动让位给生词和错题。
+    func recordPKResult(wordA: String, wordB: String, correct: Bool, now: Date = Date()) {
+        guard let db = userDb else { return }
+        let key = VocabPKEngine.canonicalPairKey(wordA, wordB)
+        let existing = fetchPKStats()[key]
+
+        let wrongCount = (existing?.wrongCount ?? 0) + (correct ? 0 : 1)
+        let correctCount = (existing?.correctCount ?? 0) + (correct ? 1 : 0)
+        let streak = correct ? (existing?.correctStreak ?? 0) + 1 : 0
+        let cooldown: TimeInterval
+        if !correct {
+            cooldown = 0
+        } else {
+            switch streak {
+            case 1: cooldown = 12 * 3600
+            case 2: cooldown = 3 * 86400
+            case 3: cooldown = 7 * 86400
+            default: cooldown = 14 * 86400
+            }
+        }
+        let nextDue = now.addingTimeInterval(cooldown)
+
+        let sql = """
+        INSERT INTO pk_stats (pair_key, word_a, word_b, wrong_count, correct_count, correct_streak, last_seen_at, next_due_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        ON CONFLICT(pair_key) DO UPDATE SET
+            wrong_count = excluded.wrong_count,
+            correct_count = excluded.correct_count,
+            correct_streak = excluded.correct_streak,
+            last_seen_at = excluded.last_seen_at,
+            next_due_at = excluded.next_due_at;
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, key)
+            bindText(stmt, 2, wordA)
+            bindText(stmt, 3, wordB)
+            sqlite3_bind_int(stmt, 4, Int32(wrongCount))
+            sqlite3_bind_int(stmt, 5, Int32(correctCount))
+            sqlite3_bind_int(stmt, 6, Int32(streak))
+            bindText(stmt, 7, Self.encodeDate(now))
+            bindText(stmt, 8, Self.encodeDate(nextDue))
+            sqlite3_step(stmt)
+        }
+    }
+
+    func buildPKQueue(mode: VocabPKMode, now: Date = Date()) -> [VocabPKQuestion] {
+        VocabPKEngine.buildQueue(
+            mode: mode,
+            userWords: allUserWords,
+            curatedPairs: curatedConfusables,
+            stats: fetchPKStats(),
+            now: now
+        )
     }
 
     // MARK: - 学习统计

@@ -1781,13 +1781,18 @@ private struct VocabWorkbenchPKView: View {
     @ObservedObject var db: VocabDatabaseManager
     var onFinish: () -> Void
 
-    @State private var pairs: [ConfusablePair] = []
+    @AppStorage(VocabPKMode.defaultsKey) private var pkModeRaw: String = VocabPKMode.smart.rawValue
+    private var pkMode: VocabPKMode { VocabPKMode(rawValue: pkModeRaw) ?? .smart }
+
+    @State private var questions: [VocabPKQuestion] = []
     @State private var currentIndex: Int = 0
     @State private var targetIsA: Bool = true
     @State private var selectedOption: Int? = nil
     @State private var streak: Int = 0
     @State private var totalAnswered: Int = 0
     @State private var totalCorrect: Int = 0
+    @State private var requeuedPairKeys: Set<String> = []
+    @State private var capturedDistractorWord: String? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1796,14 +1801,26 @@ private struct VocabWorkbenchPKView: View {
                 .fill(VocabTheme.border)
                 .frame(height: 1)
 
-            if pairs.isEmpty {
+            if questions.isEmpty {
                 VocabEmptyStateView(
                     icon: "bolt.horizontal",
-                    title: "暂无可用的形近辨析题库",
-                    message: "词典中还没有生成形近词组。"
+                    title: pkMode == .userVocab ? "生词本暂无可配对词汇" : "暂无可用的形近辨析题库",
+                    message: pkMode == .userVocab
+                        ? "先用 ⌥Space 录几个生词，或切回「智能」模式混合练习。"
+                        : "词典中还没有生成形近词组。"
                 ) {
-                    Button("返回工作台", action: onFinish)
-                        .buttonStyle(.bordered)
+                    HStack(spacing: 10) {
+                        if pkMode == .userVocab {
+                            Button("切到智能模式") {
+                                pkModeRaw = VocabPKMode.smart.rawValue
+                                loadQuestions()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(VocabTheme.accent)
+                        }
+                        Button("返回工作台", action: onFinish)
+                            .buttonStyle(.bordered)
+                    }
                 }
                 .frame(maxWidth: 460)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1813,11 +1830,12 @@ private struct VocabWorkbenchPKView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(VocabTheme.canvas)
-        .onAppear { loadPairs() }
+        .onAppear { loadQuestions() }
+        .onChange(of: pkModeRaw) { _, _ in loadQuestions() }
         .background(
             VocabKeyEventMonitor { event in
                 let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                guard modifiers.isEmpty, !pairs.isEmpty else { return false }
+                guard modifiers.isEmpty, !questions.isEmpty else { return false }
                 let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
                 if selectedOption == nil {
                     if key == "1" { answer(choseA: true); return true }
@@ -1832,7 +1850,7 @@ private struct VocabWorkbenchPKView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Button(action: onFinish) {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
@@ -1849,10 +1867,30 @@ private struct VocabWorkbenchPKView: View {
                     .foregroundStyle(VocabTheme.warning)
                 Text("形近词 PK")
                     .font(.system(size: 14, weight: .semibold))
-                Text("二选一盲测")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
             }
+
+            HStack(spacing: 3) {
+                ForEach(VocabPKMode.allCases) { mode in
+                    let active = pkMode == mode
+                    Button {
+                        pkModeRaw = mode.rawValue
+                    } label: {
+                        Text(mode.title)
+                            .font(.system(size: 11, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? VocabTheme.accent : .secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                active ? VocabTheme.accentSoft : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.hint)
+                }
+            }
+            .padding(2)
+            .background(VocabTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             Spacer()
 
@@ -1879,7 +1917,8 @@ private struct VocabWorkbenchPKView: View {
     }
 
     private var content: some View {
-        let currentPair = pairs[currentIndex]
+        let question = questions[currentIndex]
+        let currentPair = question.pair
         let targetDef = targetIsA ? currentPair.defA : currentPair.defB
         let targetPos = targetIsA ? currentPair.posA : currentPair.posB
 
@@ -1887,16 +1926,26 @@ private struct VocabWorkbenchPKView: View {
             Spacer(minLength: 4)
 
             VStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    Image(systemName: "questionmark.circle")
-                        .font(.system(size: 10))
-                    Text("选出符合释义的正确单词")
-                        .font(.system(size: 10.5, weight: .medium))
+                HStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        Image(systemName: question.origin.icon)
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text(question.origin.label)
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(question.origin.tint)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(question.origin.tint.opacity(0.12), in: Capsule())
+
+                    HStack(spacing: 5) {
+                        Image(systemName: "questionmark.circle")
+                            .font(.system(size: 10))
+                        Text(question.isDynamicPair ? "词典动态形近配对 · 选出正确单词" : "选出符合释义的正确单词")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
                 }
-                .foregroundStyle(VocabTheme.warning)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(VocabTheme.warning.opacity(0.10), in: Capsule())
 
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     if !targetPos.isEmpty {
@@ -1952,13 +2001,40 @@ private struct VocabWorkbenchPKView: View {
     }
 
     private func analysis(_ currentPair: ConfusablePair) -> some View {
-        VStack(spacing: 10) {
+        let targetWord = targetIsA ? currentPair.wordA : currentPair.wordB
+        let distractorWord = targetIsA ? currentPair.wordB : currentPair.wordA
+        let distractorPos = targetIsA ? currentPair.posB : currentPair.posA
+        let distractorDef = targetIsA ? currentPair.defB : currentPair.defA
+        let distractorInVocab = capturedDistractorWord == distractorWord || db.fetchWord(by: distractorWord) != nil
+
+        return VStack(spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: isAnswerCorrect ? "checkmark.circle.fill" : "xmark.circle.fill")
                     .font(.system(size: 15))
-                Text(isAnswerCorrect ? "辨析正确" : "看走眼了 · 已收入死磕区")
+                Text(isAnswerCorrect ? "辨析正确" : "看走眼了 · 已收入死磕区，稍后回炉")
                     .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
+                if !distractorInVocab {
+                    Button {
+                        captureDistractor(word: distractorWord, pos: distractorPos, def: distractorDef, confusedWith: targetWord)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus.circle")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("顺手收编 \(distractorWord)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundStyle(VocabTheme.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(VocabTheme.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if capturedDistractorWord == distractorWord {
+                    Text("✓ 已收编 \(distractorWord)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(VocabTheme.success)
+                }
             }
             .foregroundStyle(isAnswerCorrect ? VocabTheme.success : VocabTheme.danger)
 
@@ -2043,45 +2119,83 @@ private struct VocabWorkbenchPKView: View {
         return (opt == 0 && targetIsA) || (opt == 1 && !targetIsA)
     }
 
-    private func loadPairs() {
-        pairs = db.curatedConfusables.shuffled()
+    private func loadQuestions() {
+        questions = db.buildPKQueue(mode: pkMode)
         currentIndex = 0
-        targetIsA = Bool.random()
+        requeuedPairKeys = []
+        capturedDistractorWord = nil
+        targetIsA = questions.first?.pickTargetIsA() ?? Bool.random()
         selectedOption = nil
     }
 
+    private func captureDistractor(word: String, pos: String, def: String, confusedWith: String) {
+        let dict = db.lookupDictionary(word: word)
+        db.insertOrEncounter(
+            word: dict?.word ?? word,
+            phonetic: dict?.phonetic ?? "",
+            pos: pos.isEmpty ? (dict?.pos ?? "") : pos,
+            definition: def.isEmpty ? (dict?.definition ?? "") : def,
+            customNote: "PK 形近混淆：与 \(confusedWith) 易混",
+            tags: "形近混淆"
+        )
+        capturedDistractorWord = word
+    }
+
     private func answer(choseA: Bool) {
-        guard selectedOption == nil else { return }
+        guard selectedOption == nil, currentIndex < questions.count else { return }
         selectedOption = choseA ? 0 : 1
         totalAnswered += 1
 
+        let question = questions[currentIndex]
+        let currentPair = question.pair
         let isCorrect = (choseA == targetIsA)
+        db.recordPKResult(wordA: currentPair.wordA, wordB: currentPair.wordB, correct: isCorrect)
+
         if isCorrect {
             streak += 1
             totalCorrect += 1
         } else {
             streak = 0
-            let currentPair = pairs[currentIndex]
             let wrongTarget = targetIsA ? currentPair.wordA : currentPair.wordB
             let wrongDef = targetIsA ? currentPair.defA : currentPair.defB
             let wrongPos = targetIsA ? currentPair.posA : currentPair.posB
+            let confusedWith = targetIsA ? currentPair.wordB : currentPair.wordA
             db.insertOrEncounter(
                 word: wrongTarget,
                 pos: wrongPos,
                 definition: wrongDef,
-                customNote: "PK模式错选，形近混淆"
+                customNote: "PK 混淆：与 \(confusedWith) 易混"
             )
+            if !requeuedPairKeys.contains(question.pairKey) {
+                requeuedPairKeys.insert(question.pairKey)
+                let retryItem = VocabPKQuestion(
+                    id: "\(question.pairKey)#requeue-\(totalAnswered)",
+                    pair: currentPair,
+                    pairKey: question.pairKey,
+                    origin: .wrongRetry,
+                    anchorWordLower: question.anchorWordLower,
+                    isDynamicPair: question.isDynamicPair
+                )
+                let insertPos = min(currentIndex + 4, questions.count)
+                questions.insert(retryItem, at: insertPos)
+            }
         }
 
-        let targetWord = targetIsA ? pairs[currentIndex].wordA : pairs[currentIndex].wordB
+        let targetWord = targetIsA ? currentPair.wordA : currentPair.wordB
         VocabAudioService.shared.play(word: targetWord)
     }
 
     private func nextPair() {
-        guard !pairs.isEmpty else { return }
+        guard !questions.isEmpty else { return }
         withAnimation(.easeOut(duration: 0.16)) {
-            currentIndex = (currentIndex + 1) % pairs.count
-            targetIsA = Bool.random()
+            if currentIndex + 1 < questions.count {
+                currentIndex += 1
+            } else {
+                loadQuestions()
+                return
+            }
+            capturedDistractorWord = nil
+            targetIsA = questions[currentIndex].pickTargetIsA()
             selectedOption = nil
         }
     }
