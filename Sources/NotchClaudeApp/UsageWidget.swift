@@ -308,6 +308,10 @@ struct UsageWidget: View {
 
     private func antigravityMetaLine(_ quota: AgentQuotaSnapshot, showing3P: Bool) -> some View {
         HStack(spacing: 4) {
+            if let plan = quota.planName, !plan.isEmpty {
+                Text(plan)
+                    .foregroundStyle(AIAgentKind.antigravity.tint.opacity(0.92))
+            }
             if let pct = quota.contextPercent {
                 Text("上下文 \(pct)%")
                     .foregroundStyle(UsageColor.context(pct))
@@ -316,8 +320,8 @@ struct UsageWidget: View {
                     .foregroundStyle(.white.opacity(0.54))
                     .lineLimit(1)
             }
+            Spacer(minLength: 2)
             if quota.hasPrimaryOrSecondary && quota.hasExtraRates {
-                Spacer(minLength: 2)
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) {
                         showAgy3P.toggle()
@@ -332,6 +336,15 @@ struct UsageWidget: View {
                 }
                 .buttonStyle(.plain)
             }
+            Button {
+                usage.refreshSelectedAgentNow()
+            } label: {
+                Image(systemName: usage.antigravityRefreshing ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.62))
+            }
+            .buttonStyle(.plain)
+            .help("立即刷新 Antigravity 配额")
         }
         .font(.system(size: 10, weight: .semibold))
         .lineLimit(1)
@@ -343,13 +356,51 @@ struct UsageWidget: View {
             Image(systemName: AIAgentKind.antigravity.symbolName)
                 .font(.system(size: 18))
                 .foregroundStyle(AIAgentKind.antigravity.tint.opacity(0.8))
-            Text("等待 agy CLI\n刷新状态栏")
+            Text(antigravityEmptyHint)
                 .font(.system(size: 10, weight: .medium))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white.opacity(0.52))
                 .lineLimit(2)
+                .minimumScaleFactor(0.82)
+            HStack(spacing: 5) {
+                Button {
+                    usage.refreshSelectedAgentNow()
+                } label: {
+                    Text(usage.antigravityRefreshing ? "刷新中…" : "刷新")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    usage.antigravityDesktopSyncEnabled.toggle()
+                } label: {
+                    Text(usage.antigravityDesktopSyncEnabled ? "桌面开" : "桌面关")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(usage.antigravityDesktopSyncEnabled ? .black.opacity(0.85) : .white.opacity(0.7))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(usage.antigravityDesktopSyncEnabled ? AIAgentKind.antigravity.tint.opacity(0.9) : .white.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var antigravityEmptyHint: String {
+        if let note = usage.antigravityStatusNote, !note.isEmpty {
+            return note
+        }
+        return usage.antigravityDesktopSyncEnabled
+            ? "点击刷新同步桌面版\n或等待 agy CLI 推送"
+            : "已关闭桌面同步\n等待 agy CLI 状态栏"
     }
 }
 

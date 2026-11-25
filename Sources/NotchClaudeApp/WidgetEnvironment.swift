@@ -2,6 +2,20 @@ import SwiftUI
 import Combine
 import Carbon.HIToolbox
 
+// 极速录词跨「居中浮窗 ↔ 刘海内」切换时保留输入草稿，避免切位置丢字。
+@MainActor
+final class VocabQuickCaptureDraft {
+    var inputWord: String = ""
+    var customNote: String = ""
+    var showNoteField: Bool = false
+
+    func reset() {
+        inputWord = ""
+        customNote = ""
+        showNoteField = false
+    }
+}
+
 @MainActor
 final class WidgetEnvironment: ObservableObject {
     let claudeStatus = ClaudeStatusProvider()
@@ -13,9 +27,9 @@ final class WidgetEnvironment: ObservableObject {
     let usage = UsageProvider()
     // 翻译的快捷键与复制即译要常驻，不能等卡片被显示才创建。
     let translator = TranslationProvider()
-    // 生词本数据库（直接共享 ~/Library/Application Support/CET6HardCore/user_vocab.sqlite3），
-    // 与翻译卡实时联动（重逢预警 / 一键收词 / ⌥Space 极速录词）。
+    // 生词本数据库（原位复用已有本机词库），与翻译卡实时联动（重逢预警 / 一键收词 / ⌥Space 极速录词）。
     let vocab = VocabDatabaseManager.shared
+    let quickCaptureDraft = VocabQuickCaptureDraft()
     lazy var weather = WeatherProvider()
     lazy var battery = BatteryProvider()
     lazy var music = MusicProvider()

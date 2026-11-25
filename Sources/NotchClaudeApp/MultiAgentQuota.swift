@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Darwin
+import SQLite3
 
 // 支持的多 Agent 类型：Claude Code、Codex、Antigravity。
 enum AIAgentKind: String, CaseIterable, Identifiable, Codable {
@@ -506,11 +507,80 @@ enum CodexQuotaReader {
     }
 }
 
-// MARK: - Antigravity (agy) 额度读取（被动 statusLine 桥快照）
+// MARK: - Antigravity (AGY) 额度读取（被动 CLI statusLine + 桌面版 Cloud Code API）
 
 enum AntigravityQuotaReader {
     static let defaultDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-code-notch/agy-statusline")
+
+    // 与 Antigravity 桌面客户端 / cockpit-tools 一致的公开 OAuth 客户端配置（仅用于本机只读刷新配额）。
+    private static let oauthClientID = ProcessInfo.processInfo.environment["ANTIGRAVITY_OAUTH_CLIENT_ID"] ?? ""
+    private static let oauthClientSecret = ProcessInfo.processInfo.environment["ANTIGRAVITY_OAUTH_CLIENT_SECRET"] ?? ""
+    private static let oauthTokenURL = "https://oauth2.googleapis.com/token"
+    private static let oauthUserAgent = "vscode/1.X.X (Antigravity/4.3.0)"
+    private static let cloudCodeDailyBaseURL = "https://daily-cloudcode-pa.googleapis.com"
+    private static let cloudCodeProdBaseURL = "https://cloudcode-pa.googleapis.com"
+    private static let ideVersion = "2.25.0"
+
+    struct StoredCredential: Equatable {
+        var accessToken: String?
+        var refreshToken: String?
+        var expiry: Date?
+    }
+
+    enum DesktopError: Error, Equatable {
+        case missingCredential
+        case keychainDenied
+        case oauthFailed(String)
+        case httpError(Int)
+        case network(String)
+        case emptyQuota
+
+        var displayMessage: String {
+            switch self {
+            case .missingCredential: "未检测到 Antigravity 登录凭据"
+            case .keychainDenied: "未授权读取钥匙串凭据"
+            case .oauthFailed(let msg): "Antigravity 登录刷新失败：\(msg)"
+            case .httpError(let code):
+                code == 401 || code == 403 ? "Antigravity 登录已过期" : "Antigravity API HTTP \(code)"
+            case .network(let msg): "网络错误：\(msg)"
+            case .emptyQuota: "暂无可用的 Antigravity 配额数据"
+            }
+        }
+    }
+
+    private actor TokenCache {
+        var accessToken: String?
+        var expiry: Date?
+        var refreshToken: String?
+
+        func validToken(now: Date = Date()) -> String? {
+            guard let token = accessToken, !token.isEmpty,
+                  let expiry, expiry.timeIntervalSince(now) > 300 else {
+                return nil
+            }
+            return token
+        }
+
+        func store(accessToken: String, expiry: Date, refreshToken: String?) {
+            self.accessToken = accessToken
+            self.expiry = expiry
+            if let refreshToken, !refreshToken.isEmpty {
+                self.refreshToken = refreshToken
+            }
+        }
+
+        func invalidateAccessToken() {
+            accessToken = nil
+            expiry = nil
+        }
+
+        func cachedRefreshToken() -> String? {
+            refreshToken
+        }
+    }
+
+    private static let tokenCache = TokenCache()
 
     // 纯函数：解析 agy statusLine 写入的 JSON（供单元测试直接调用）。
     static func parseStatuslineJSON(_ data: Data, mtime: Date = Date()) -> AgentQuotaSnapshot? {
@@ -561,7 +631,7 @@ enum AntigravityQuotaReader {
     private static func parseAgyBucket(_ raw: Any?, mtime: Date) -> RateWindow? {
         guard let dict = raw as? [String: Any] else { return nil }
         let usedPercent: Double
-        if let remaining = QuotaJSON.number(dict["remaining_fraction"]) {
+        if let remaining = QuotaJSON.number(dict["remaining_fraction"]) ?? QuotaJSON.number(dict["remainingFraction"]) {
             usedPercent = min(100, max(0, (1.0 - remaining) * 100.0))
         } else if let used = QuotaJSON.number(dict["used_percentage"]) ?? QuotaJSON.number(dict["used_percent"]) {
             usedPercent = min(100, max(0, used))
@@ -573,7 +643,9 @@ enum AntigravityQuotaReader {
         if let resetIn = QuotaJSON.number(dict["reset_in_seconds"]), resetIn > 0 {
             resetsAt = mtime.addingTimeInterval(resetIn)
         } else {
-            resetsAt = QuotaJSON.date(dict["resets_at"]) ?? QuotaJSON.date(dict["reset_at"])
+            resetsAt = QuotaJSON.date(dict["resets_at"])
+                ?? QuotaJSON.date(dict["reset_at"])
+                ?? QuotaJSON.date(dict["resetTime"])
         }
         return RateWindow(usedPercent: usedPercent, resetsAt: resetsAt)
     }
@@ -609,6 +681,527 @@ enum AntigravityQuotaReader {
             }
         }
         return fallbackMeta
+    }
+
+    // MARK: - 桌面版凭据与 Cloud Code API 解析（纯函数，便于单测）
+
+    static func parseCredentialSecret(_ rawSecret: String) -> StoredCredential? {
+        let trimmed = rawSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let jsonString: String
+        if trimmed.hasPrefix("go-keyring-base64:") {
+            let b64 = String(trimmed.dropFirst("go-keyring-base64:".count))
+            guard let decoded = Data(base64Encoded: b64),
+                  let text = String(data: decoded, encoding: .utf8) else {
+                return nil
+            }
+            jsonString = text
+        } else {
+            jsonString = trimmed
+        }
+
+        guard let data = jsonString.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        let tokenObj = (root["token"] as? [String: Any]) ?? root
+        let access = (tokenObj["access_token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let refresh = (tokenObj["refresh_token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expiry = QuotaJSON.date(tokenObj["expiry"]) ?? QuotaJSON.date(tokenObj["expiry_timestamp"])
+
+        let validAccess = (access?.isEmpty == false) ? access : nil
+        let validRefresh = (refresh?.isEmpty == false) ? refresh : nil
+        guard validAccess != nil || validRefresh != nil else { return nil }
+        return StoredCredential(accessToken: validAccess, refreshToken: validRefresh, expiry: expiry)
+    }
+
+    static func parseQuotaSummaryJSON(
+        _ data: Data,
+        planName: String? = nil,
+        now: Date = Date()
+    ) -> AgentQuotaSnapshot? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let groups = root["groups"] as? [[String: Any]] else {
+            return nil
+        }
+
+        var gemini5h: RateWindow?
+        var geminiWeekly: RateWindow?
+        var thirdParty5h: RateWindow?
+        var thirdPartyWeekly: RateWindow?
+
+        for group in groups {
+            guard let buckets = group["buckets"] as? [[String: Any]] else { continue }
+            for bucket in buckets {
+                guard let id = (bucket["bucketId"] as? String)?.lowercased(),
+                      let window = parseAgyBucket(bucket, mtime: now) else { continue }
+                switch id {
+                case "gemini-5h", "gemini:5h":
+                    gemini5h = window
+                case "gemini-weekly", "gemini:weekly":
+                    geminiWeekly = window
+                case "3p-5h", "claude:5h":
+                    thirdParty5h = window
+                case "3p-weekly", "claude:weekly":
+                    thirdPartyWeekly = window
+                default:
+                    break
+                }
+            }
+        }
+
+        guard gemini5h != nil || geminiWeekly != nil || thirdParty5h != nil || thirdPartyWeekly != nil else {
+            return nil
+        }
+
+        return AgentQuotaSnapshot(
+            agent: .antigravity,
+            primaryLabel: "Gemini 5h",
+            primary: gemini5h,
+            secondaryLabel: "Gemini 周",
+            secondary: geminiWeekly,
+            extraPrimaryLabel: thirdParty5h != nil ? "3P 5h" : nil,
+            extraPrimary: thirdParty5h,
+            extraSecondaryLabel: thirdPartyWeekly != nil ? "3P 周" : nil,
+            extraSecondary: thirdPartyWeekly,
+            planName: planName,
+            sourceNote: "Antigravity 桌面同步",
+            updatedAt: now
+        )
+    }
+
+    static func parseAvailableModelsJSON(
+        _ data: Data,
+        planName: String? = nil,
+        now: Date = Date()
+    ) -> AgentQuotaSnapshot? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = root["models"] as? [String: Any] else {
+            return nil
+        }
+
+        var worstGemini: RateWindow?
+        var worstThirdParty: RateWindow?
+
+        for (name, rawInfo) in models {
+            guard let info = rawInfo as? [String: Any],
+                  let quotaInfo = info["quotaInfo"] as? [String: Any],
+                  let window = parseAgyBucket(quotaInfo, mtime: now) else { continue }
+            let lower = name.lowercased()
+            if lower.contains("gemini") {
+                if worstGemini == nil || window.usedPercent > worstGemini!.usedPercent {
+                    worstGemini = window
+                }
+            } else if lower.contains("claude") || lower.contains("gpt") {
+                if worstThirdParty == nil || window.usedPercent > worstThirdParty!.usedPercent {
+                    worstThirdParty = window
+                }
+            }
+        }
+
+        guard worstGemini != nil || worstThirdParty != nil else { return nil }
+
+        return AgentQuotaSnapshot(
+            agent: .antigravity,
+            primaryLabel: "Gemini",
+            primary: worstGemini,
+            secondaryLabel: "3P / Claude",
+            secondary: worstThirdParty,
+            planName: planName,
+            sourceNote: "Antigravity 桌面同步",
+            updatedAt: now
+        )
+    }
+
+    private static func formatTierName(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        if lower.contains("ultra") { return "Ultra" }
+        if lower.contains("pro") { return "Pro" }
+        if lower.contains("enterprise") { return "Enterprise" }
+        if lower.contains("standard") { return "Standard" }
+        if lower.contains("free") { return "Free" }
+        return raw
+    }
+
+    // MARK: - 本机桌面凭据读取（只读：回退文件 → Keychain → 旧版 state.vscdb）
+
+    private static func loadDesktopCredential() -> Result<StoredCredential, DesktopError> {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let plainCandidates = [
+            home.appendingPathComponent(".gemini/jetski-standalone-oauth-token"),
+            home.appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token"),
+        ]
+        for url in plainCandidates {
+            if let text = try? String(contentsOf: url, encoding: .utf8),
+               let cred = parseCredentialSecret(text) {
+                return .success(cred)
+            }
+        }
+
+        switch readKeychainCredential() {
+        case .success(let cred):
+            return .success(cred)
+        case .failure(.keychainDenied):
+            // 钥匙串被拒绝时再试旧版 IDE 数据库，若也没有就明确回报钥匙串未授权。
+            if let legacy = readLegacyStateVscdbCredential() {
+                return .success(legacy)
+            }
+            return .failure(.keychainDenied)
+        case .failure:
+            if let legacy = readLegacyStateVscdbCredential() {
+                return .success(legacy)
+            }
+            return .failure(.missingCredential)
+        }
+    }
+
+    private static func readKeychainCredential() -> Result<StoredCredential, DesktopError> {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        process.standardInput = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            return .failure(.missingCredential)
+        }
+
+        let deadline = Date().addingTimeInterval(10)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if process.isRunning {
+            process.terminate()
+            return .failure(.keychainDenied)
+        }
+
+        let status = process.terminationStatus
+        guard status == 0 else {
+            // 44 = errSecItemNotFound；128/36 等多为用户取消授权。
+            if status == 44 { return .failure(.missingCredential) }
+            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            if errText.localizedCaseInsensitiveContains("could not be found") {
+                return .failure(.missingCredential)
+            }
+            return .failure(.keychainDenied)
+        }
+
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        guard let raw = String(data: data, encoding: .utf8),
+              let cred = parseCredentialSecret(raw) else {
+            return .failure(.missingCredential)
+        }
+        return .success(cred)
+    }
+
+    // 兼容旧版 Antigravity IDE (<2.6)：只读查询 state.vscdb 中 oauthToken 里的 Google OAuth token。
+    private static func readLegacyStateVscdbCredential() -> StoredCredential? {
+        let appSupport = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support")
+        let candidates = [
+            appSupport.appendingPathComponent("Antigravity IDE/User/globalStorage/state.vscdb"),
+            appSupport.appendingPathComponent("Antigravity/User/globalStorage/state.vscdb"),
+        ]
+        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+                if let db { sqlite3_close(db) }
+                continue
+            }
+            defer { sqlite3_close(db) }
+
+            let sql = "SELECT value FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.oauthToken' LIMIT 1;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { continue }
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0) else { continue }
+
+            let rawValue = String(cString: cStr)
+            if let cred = extractOAuthTokensFromLegacyBlob(rawValue) {
+                return cred
+            }
+        }
+        return nil
+    }
+
+    private static func extractOAuthTokensFromLegacyBlob(_ rawValue: String) -> StoredCredential? {
+        // 先尝试直接按 JSON 解析；否则做一次或两次 base64 解码后提取 ASCII 中的 refresh/access token。
+        if let direct = parseCredentialSecret(rawValue) { return direct }
+        var blobs: [Data] = [Data(rawValue.utf8)]
+        if let decoded1 = Data(base64Encoded: rawValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            blobs.append(decoded1)
+            // protobuf 内嵌的哨兵字段本身也可能再包一层 base64。
+            let ascii = String(decoding: decoded1, as: UTF8.self)
+            for token in ascii.components(separatedBy: CharacterSet.whitespacesAndNewlines) where token.count > 40 {
+                if let nested = Data(base64Encoded: token) {
+                    blobs.append(nested)
+                }
+            }
+        }
+
+        var accessToken: String?
+        var refreshToken: String?
+        let accessRegex = try? NSRegularExpression(pattern: #"ya29\.[A-Za-z0-9._\-]{20,}"#)
+        let refreshRegex = try? NSRegularExpression(pattern: #"1//[A-Za-z0-9._\-]{20,}"#)
+
+        for blob in blobs {
+            let text = String(decoding: blob, as: UTF8.self)
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            if refreshToken == nil,
+               let m = refreshRegex?.firstMatch(in: text, range: range),
+               let r = Range(m.range, in: text) {
+                refreshToken = String(text[r])
+            }
+            if accessToken == nil,
+               let m = accessRegex?.firstMatch(in: text, range: range),
+               let r = Range(m.range, in: text) {
+                accessToken = String(text[r])
+            }
+        }
+        guard accessToken != nil || refreshToken != nil else { return nil }
+        return StoredCredential(accessToken: accessToken, refreshToken: refreshToken, expiry: nil)
+    }
+
+    // MARK: - 桌面版配额拉取（loadCodeAssist → retrieveUserQuotaSummary → fetchAvailableModels 兜底）
+
+    static func fetchFromDesktopAPI() async -> Result<AgentQuotaSnapshot, DesktopError> {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 14
+        config.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+
+        let now = Date()
+        var accessToken = await tokenCache.validToken(now: now)
+        var refreshToken = await tokenCache.cachedRefreshToken()
+        var freshlyRefreshed = false
+
+        if accessToken == nil {
+            switch loadDesktopCredential() {
+            case .failure(let err):
+                return .failure(err)
+            case .success(let cred):
+                refreshToken = cred.refreshToken ?? refreshToken
+                if let tok = cred.accessToken, !tok.isEmpty,
+                   let exp = cred.expiry, exp.timeIntervalSince(now) > 300 {
+                    accessToken = tok
+                    await tokenCache.store(accessToken: tok, expiry: exp, refreshToken: refreshToken)
+                } else if let rt = refreshToken, !rt.isEmpty {
+                    switch await refreshOAuthAccessToken(refreshToken: rt, session: session) {
+                    case .success(let refreshed):
+                        accessToken = refreshed.accessToken
+                        freshlyRefreshed = true
+                        await tokenCache.store(accessToken: refreshed.accessToken, expiry: refreshed.expiry, refreshToken: rt)
+                    case .failure(let err):
+                        if let fallbackTok = cred.accessToken, !fallbackTok.isEmpty {
+                            accessToken = fallbackTok
+                        } else {
+                            return .failure(err)
+                        }
+                    }
+                } else if let tok = cred.accessToken, !tok.isEmpty {
+                    accessToken = tok
+                } else {
+                    return .failure(.missingCredential)
+                }
+            }
+        }
+
+        guard var token = accessToken else {
+            return .failure(.missingCredential)
+        }
+
+        let firstTry = await fetchQuotaWithToken(token, session: session)
+        if case .failure(.httpError(let code)) = firstTry,
+           code == 401, !freshlyRefreshed,
+           let rt = refreshToken, !rt.isEmpty {
+            await tokenCache.invalidateAccessToken()
+            if case .success(let refreshed) = await refreshOAuthAccessToken(refreshToken: rt, session: session) {
+                token = refreshed.accessToken
+                await tokenCache.store(accessToken: token, expiry: refreshed.expiry, refreshToken: rt)
+                return await fetchQuotaWithToken(token, session: session)
+            }
+        }
+        return firstTry
+    }
+
+    private static func refreshOAuthAccessToken(
+        refreshToken: String,
+        session: URLSession
+    ) async -> Result<(accessToken: String, expiry: Date), DesktopError> {
+        guard let url = URL(string: oauthTokenURL) else {
+            return .failure(.oauthFailed("无效地址"))
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 14)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(oauthUserAgent, forHTTPHeaderField: "User-Agent")
+
+        var components = URLComponents()
+        components.queryItems = [
+            URLQueryItem(name: "client_id", value: oauthClientID),
+            URLQueryItem(name: "client_secret", value: oauthClientSecret),
+            URLQueryItem(name: "refresh_token", value: refreshToken),
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+        ]
+        request.httpBody = components.percentEncodedQuery?.data(using: .utf8)
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                return .failure(.oauthFailed("HTTP \(http.statusCode)"))
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let access = json["access_token"] as? String, !access.isEmpty else {
+                return .failure(.oauthFailed("响应缺少 access_token"))
+            }
+            let expiresIn = QuotaJSON.number(json["expires_in"]) ?? 3600
+            return .success((access, Date().addingTimeInterval(expiresIn)))
+        } catch {
+            return .failure(.network(error.localizedDescription))
+        }
+    }
+
+    private static var hostArch: String {
+        #if arch(arm64)
+        return "arm64"
+        #else
+        return "amd64"
+        #endif
+    }
+
+    private static var hostPlatform: String {
+        #if arch(arm64)
+        return "DARWIN_ARM64"
+        #else
+        return "DARWIN_AMD64"
+        #endif
+    }
+
+    private static func fetchQuotaWithToken(
+        _ accessToken: String,
+        session: URLSession
+    ) async -> Result<AgentQuotaSnapshot, DesktopError> {
+        let loadUA = "antigravity/\(ideVersion) darwin/\(hostArch) google-api-nodejs-client/10.3.0"
+        let cloudCodeUA = "antigravity/\(ideVersion) (aidev_client; os_type=darwin; arch=\(hostArch); cl=1003475615)"
+
+        var projectID: String?
+        var isGcpTos = false
+        var planName: String?
+
+        // Step 1: loadCodeAssist 发现项目 ID、套餐等级与路由主机
+        if let loadURL = URL(string: "\(cloudCodeDailyBaseURL)/v1internal:loadCodeAssist") {
+            var req = URLRequest(url: loadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 14)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(loadUA, forHTTPHeaderField: "User-Agent")
+            req.setValue("gl-node/22.21.1", forHTTPHeaderField: "x-goog-api-client")
+            let body: [String: Any] = [
+                "metadata": [
+                    "ideName": "antigravity",
+                    "ideType": "ANTIGRAVITY",
+                    "ideVersion": ideVersion,
+                    "platform": hostPlatform,
+                    "updateChannel": "stable",
+                    "pluginType": "GEMINI",
+                ],
+                "mode": "FULL_ELIGIBILITY_CHECK",
+            ]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+            do {
+                let (data, response) = try await session.data(for: req)
+                if let http = response as? HTTPURLResponse {
+                    if http.statusCode == 401 || http.statusCode == 403 {
+                        return .failure(.httpError(http.statusCode))
+                    }
+                    if (200..<300).contains(http.statusCode),
+                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        if let proj = root["cloudaicompanionProject"] as? String,
+                           !proj.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           proj != "aicode-consumers" {
+                            projectID = proj
+                        } else if let projObj = root["cloudaicompanionProject"] as? [String: Any],
+                                  let id = projObj["id"] as? String,
+                                  !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                  id != "aicode-consumers" {
+                            projectID = id
+                        }
+                        let paidTier = root["paidTier"] as? [String: Any]
+                        let currentTier = root["currentTier"] as? [String: Any]
+                        planName = formatTierName((paidTier?["id"] as? String) ?? (currentTier?["id"] as? String))
+                        if let gcp = currentTier?["usesGcpTos"] as? Bool {
+                            isGcpTos = gcp
+                        } else if let cid = currentTier?["id"] as? String,
+                                  let allowed = root["allowedTiers"] as? [[String: Any]],
+                                  let matched = allowed.first(where: { ($0["id"] as? String) == cid }),
+                                  let gcp = matched["usesGcpTos"] as? Bool {
+                            isGcpTos = gcp
+                        }
+                    }
+                }
+            } catch {
+                return .failure(.network(error.localizedDescription))
+            }
+        }
+
+        let baseURL = (isGcpTos && projectID != nil) ? cloudCodeProdBaseURL : cloudCodeDailyBaseURL
+        let queryBody: [String: Any] = projectID.map { ["project": $0] } ?? [:]
+        let queryBodyData = try? JSONSerialization.data(withJSONObject: queryBody)
+
+        // Step 2: retrieveUserQuotaSummary（5 小时 & 每周 Gemini / 3P 分桶配额）
+        if let summaryURL = URL(string: "\(baseURL)/v1internal:retrieveUserQuotaSummary") {
+            var req = URLRequest(url: summaryURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 14)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(cloudCodeUA, forHTTPHeaderField: "User-Agent")
+            req.httpBody = queryBodyData
+            if let (data, response) = try? await session.data(for: req),
+               let http = response as? HTTPURLResponse {
+                if http.statusCode == 401 {
+                    return .failure(.httpError(401))
+                }
+                if (200..<300).contains(http.statusCode),
+                   let snapshot = parseQuotaSummaryJSON(data, planName: planName, now: Date()) {
+                    return .success(snapshot)
+                }
+            }
+        }
+
+        // Step 3: fetchAvailableModels 兜底（按模型剩余比例聚合 Gemini / Claude）
+        if let modelsURL = URL(string: "\(baseURL)/v1internal:fetchAvailableModels") {
+            var req = URLRequest(url: modelsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 14)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(cloudCodeUA, forHTTPHeaderField: "User-Agent")
+            req.httpBody = queryBodyData
+            do {
+                let (data, response) = try await session.data(for: req)
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    return .failure(.httpError(http.statusCode))
+                }
+                if let snapshot = parseAvailableModelsJSON(data, planName: planName, now: Date()) {
+                    return .success(snapshot)
+                }
+            } catch {
+                return .failure(.network(error.localizedDescription))
+            }
+        }
+
+        return .failure(.emptyQuota)
     }
 }
 

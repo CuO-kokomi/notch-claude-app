@@ -56,7 +56,7 @@ struct WordItem: Identifiable, Codable, Hashable {
         pos: String = "",
         definition: String = "",
         customNote: String = "",
-        tags: String = "CET6",
+        tags: String = "生词",
         state: MemoryState = .newCaptured,
         encounterCount: Int = 1,
         lapseCount: Int = 0,

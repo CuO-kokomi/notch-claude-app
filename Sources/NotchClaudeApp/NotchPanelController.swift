@@ -57,7 +57,7 @@ enum NotchLayout {
         return min(preferred, fitted)
     }
 
-    // 最多 8 格（1400pt）；屏幕放不下时按屏宽收窄，卡片随之等比变窄。
+    // 最多 9 格（1570pt）；屏幕放不下时按屏宽收窄，卡片随之等比变窄。
     static func widgetsWidth(count: Int, screenWidth: CGFloat) -> CGFloat {
         let clampedCount = CGFloat(max(WidgetConfigurationManager.minWidgets,
                                        min(WidgetConfigurationManager.maxWidgets, count)))
@@ -212,7 +212,9 @@ final class NotchPanelController: NSObject {
         )
     }
 
-    // 统一路由翻译 / 会话管理：按设置决定走屏幕居中浮窗，还是在刘海内弹簧展开。
+    // 统一路由翻译 / 会话管理 / 极速录词：按设置决定走屏幕居中浮窗，还是在刘海内弹簧展开。
+    // 注意：收起刘海一律通过私有 notchOpenRequest.send(.collapse)，绝不发 .notchCollapseRequested，
+    // 否则会误伤正在打开的居中浮窗（它监听 .notchCollapseRequested 以便操作完成后自动关闭）。
     private func installOverlayObservers() {
         let nc = NotificationCenter.default
         let translateObs = nc.addObserver(forName: .notchOpenTranslator, object: nil, queue: .main) { [weak self] note in
@@ -221,12 +223,12 @@ final class NotchPanelController: NSObject {
                 guard let self else { return }
                 if OverlayPlacement.isTranslateCentered {
                     if self.isExpanded {
-                        nc.post(name: .notchCollapseRequested, object: nil)
+                        self.notchOpenRequest.send(.collapse)
                     }
-                    self.floatingOverlay.show(.translate(focusInput: focusInput))
+                    self.floatingOverlay.show(.translate(focusInput: focusInput, startPage: .main))
                 } else {
                     self.floatingOverlay.hide()
-                    self.notchOpenRequest.send(.translate(focusInput: focusInput))
+                    self.notchOpenRequest.send(.translate(focusInput: focusInput, startPage: .main))
                 }
             }
         }
@@ -235,7 +237,7 @@ final class NotchPanelController: NSObject {
                 guard let self else { return }
                 if OverlayPlacement.isSessionCentered {
                     if self.isExpanded {
-                        nc.post(name: .notchCollapseRequested, object: nil)
+                        self.notchOpenRequest.send(.collapse)
                     }
                     self.floatingOverlay.show(.sessionManager)
                 } else {
@@ -249,13 +251,23 @@ final class NotchPanelController: NSObject {
                 guard let self else { return }
                 if OverlayPlacement.isQuickCaptureCentered {
                     if self.isExpanded {
-                        nc.post(name: .notchCollapseRequested, object: nil)
+                        self.notchOpenRequest.send(.collapse)
                     }
                     self.floatingOverlay.show(.quickCapture)
                 } else {
                     self.floatingOverlay.hide()
                     self.notchOpenRequest.send(.quickCapture)
                 }
+            }
+        }
+        // 即时切换「居中浮窗 ↔ 刘海内」：若该功能当前正打开，立刻平滑过渡过去，无需等下次进入。
+        let placementSwitchObs = nc.addObserver(forName: OverlayPlacement.switchNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?["feature"] as? String,
+                  let feature = OverlayFeature(rawValue: raw),
+                  let centered = note.userInfo?["centered"] as? Bool else { return }
+            let translatePage = note.userInfo?["translatePage"] as? TranslationView.Page ?? .main
+            Task { @MainActor [weak self] in
+                self?.applyPlacementSwitch(feature: feature, centered: centered, translateStartPage: translatePage)
             }
         }
         let flashcardObs = nc.addObserver(forName: .notchOpenVocabFlashcards, object: nil, queue: .main) { [weak self] note in
@@ -281,12 +293,70 @@ final class NotchPanelController: NSObject {
                 guard let self else { return }
                 self.floatingOverlay.hide()
                 if self.isExpanded {
-                    nc.post(name: .notchCollapseRequested, object: nil)
+                    self.notchOpenRequest.send(.collapse)
                 }
                 VocabWorkbenchController.shared.show(tab: tab, stubbornOnly: stubbornOnly)
             }
         }
-        notificationObservers = [translateObs, sessionObs, captureObs, flashcardObs, pkObs, workbenchObs]
+        notificationObservers = [translateObs, sessionObs, captureObs, placementSwitchObs, flashcardObs, pkObs, workbenchObs]
+    }
+
+    private func isFeatureOpenInNotch(_ feature: OverlayFeature) -> Bool {
+        guard isExpanded else { return false }
+        switch feature {
+        case .translate: return isInTranslateMode
+        case .sessionManager: return isInSessionMode
+        case .quickCapture: return activeVocabMode == .quickCapture
+        }
+    }
+
+    private func notchIslandRect(for mode: NotchExpandedMode) -> NSRect {
+        let screen = screenForPanel()
+        let size = NotchLayout.expandedSize(mode: mode, widgetCount: widgetCount, screenWidth: screen.frame.width)
+        let topY = panel?.frame.maxY ?? (screen.frame.maxY - (flushToTop ? -7 : 9))
+        let midX = panel?.frame.midX ?? screen.frame.midX
+        return NSRect(x: midX - size.width / 2, y: topY - size.height, width: size.width, height: size.height)
+    }
+
+    private func applyPlacementSwitch(
+        feature: OverlayFeature,
+        centered: Bool,
+        translateStartPage: TranslationView.Page = .main
+    ) {
+        (panel?.contentView as? NotchHostingView)?.menu = contextMenu()
+        if centered {
+            // 当前正在刘海内开着这个功能：刘海收起的同时，居中浮窗从刘海位置滑出落位。
+            guard isFeatureOpenInNotch(feature) else { return }
+            let originRect = notchIslandRect(for: feature.notchMode)
+            notchOpenRequest.send(.collapse)
+            let kind: FloatingOverlayKind
+            switch feature {
+            case .translate:
+                kind = .translate(focusInput: translateStartPage == .main, startPage: translateStartPage)
+            case .sessionManager:
+                kind = .sessionManager
+            case .quickCapture:
+                kind = .quickCapture
+            }
+            floatingOverlay.show(kind, fromNotchRect: originRect, toggleIfSameQuickCapture: false)
+        } else {
+            // 当前正在居中浮窗里开着这个功能：浮窗向刘海位置滑行收拢，60ms 后刘海弹簧展开承接。
+            guard floatingOverlay.activeFeature == feature else { return }
+            let destRect = notchIslandRect(for: feature.notchMode)
+            floatingOverlay.transitionToNotch(targetRect: destRect)
+            let request: NotchOpenRequest
+            switch feature {
+            case .translate:
+                request = .translate(focusInput: translateStartPage == .main, startPage: translateStartPage)
+            case .sessionManager:
+                request = .sessionManager
+            case .quickCapture:
+                request = .quickCapture
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.notchOpenRequest.send(request)
+            }
+        }
     }
 
     func show() {
@@ -516,8 +586,17 @@ final class NotchPanelController: NSObject {
 
     @objc private func toggleOverlayPlacement(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
-        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: key), forKey: key)
-        (panel.contentView as? NotchHostingView)?.menu = contextMenu()
+        let next = !UserDefaults.standard.bool(forKey: key)
+        if key == OverlayPlacement.translateCenteredKey {
+            OverlayPlacement.setCentered(next, for: .translate)
+        } else if key == OverlayPlacement.sessionCenteredKey {
+            OverlayPlacement.setCentered(next, for: .sessionManager)
+        } else if key == OverlayPlacement.quickCaptureCenteredKey {
+            OverlayPlacement.setCentered(next, for: .quickCapture)
+        } else {
+            UserDefaults.standard.set(next, forKey: key)
+            (panel.contentView as? NotchHostingView)?.menu = contextMenu()
+        }
     }
 
     @objc private func openQuickCapture() {
@@ -650,7 +729,7 @@ final class NotchPanelController: NSObject {
         // 翻译 / 刘海内生词模式像弹出框：点到别的 app 就收起（全局监视器只收得到其它 app 里的点击）。
         let outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             guard let self, self.isInTranslateMode || self.activeVocabMode != nil else { return }
-            NotificationCenter.default.post(name: .notchCollapseRequested, object: nil)
+            self.notchOpenRequest.send(.collapse)
         })
         mouseMonitors = [global, local, outside].compactMap { $0 }
     }

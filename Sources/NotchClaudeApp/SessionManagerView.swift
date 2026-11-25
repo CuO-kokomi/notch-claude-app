@@ -19,6 +19,7 @@ struct SessionManagerView: View {
     @State private var searchTask: Task<Void, Never>?
     @FocusState private var searchFocused: Bool
     @AppStorage(SessionHistoryProvider.skipPermissionsKey) private var skipPermissions = false
+    @AppStorage(OverlayPlacement.sessionCenteredKey) private var sessionCentered = true
 
     var body: some View {
         VStack(spacing: 8) {
@@ -57,6 +58,25 @@ struct SessionManagerView: View {
             Spacer()
             checkbox("全文搜索", isOn: $fullTextEnabled, tint: .white.opacity(0.72))
             checkbox("跳过权限", isOn: $skipPermissions, tint: .orange)
+            Button {
+                OverlayPlacement.setCentered(!sessionCentered, for: .sessionManager)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: sessionCentered ? "macwindow" : "menubar.dock.rectangle")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(sessionCentered ? "居中浮窗" : "刘海内")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(sessionCentered ? .white.opacity(0.92) : .white.opacity(0.68))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    .white.opacity(sessionCentered ? 0.14 : 0.08),
+                    in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+            .help(sessionCentered ? "立即切换到刘海内展开" : "立即切换到屏幕居中浮窗")
             Button(action: exitMode) {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 15, weight: .semibold))

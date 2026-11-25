@@ -11,6 +11,7 @@ private let translateTint = Color.teal
 struct TranslationView: View {
     @ObservedObject var provider: TranslationProvider
     @ObservedObject private var vocab = VocabDatabaseManager.shared
+    @AppStorage(OverlayPlacement.translateCenteredKey) private var translateCentered = true
     let focusInputOnAppear: Bool
     let onClose: () -> Void
 
@@ -73,6 +74,26 @@ struct TranslationView: View {
                     .transition(.opacity)
             }
             Spacer()
+            Button {
+                if page == .settings { saveKeyDraft() }
+                OverlayPlacement.setCentered(!translateCentered, for: .translate, translateStartPage: page)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: translateCentered ? "macwindow" : "menubar.dock.rectangle")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(translateCentered ? "居中浮窗" : "刘海内")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(translateCentered ? translateTint : .white.opacity(0.68))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    (translateCentered ? translateTint.opacity(0.16) : .white.opacity(0.08)),
+                    in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+            .help(translateCentered ? "立即切换到刘海内展开" : "立即切换到屏幕居中浮窗")
             headerButton("clock.arrow.circlepath", id: "history", active: page == .history) {
                 page = page == .history ? .main : .history
             }
@@ -613,8 +634,11 @@ struct TranslationView: View {
                     set: { provider.hotKeysEnabled = $0 }
                 ))
                 toggleChip("居中浮窗", isOn: Binding(
-                    get: { OverlayPlacement.isTranslateCentered },
-                    set: { OverlayPlacement.isTranslateCentered = $0 }
+                    get: { translateCentered },
+                    set: {
+                        saveKeyDraft()
+                        OverlayPlacement.setCentered($0, for: .translate, translateStartPage: .settings)
+                    }
                 ))
             }
         }

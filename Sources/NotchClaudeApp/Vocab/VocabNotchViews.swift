@@ -568,7 +568,7 @@ struct VocabNotchFlashcardView: View {
             icon: db.allUserWords.isEmpty ? "sparkles" : "checkmark.circle",
             title: db.allUserWords.isEmpty ? "词库暂无词汇" : (filterStubbornOnly ? "死磕区已清空" : "今日复习已完成"),
             message: db.allUserWords.isEmpty
-                ? "点击「录词」添加第一个六级生词吧。"
+                ? "点击「录词」添加第一个生词吧。"
                 : "所有到期词汇已复习完成，可自由加练全部词库。",
             darkGlass: true
         ) {

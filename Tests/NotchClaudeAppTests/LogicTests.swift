@@ -211,14 +211,15 @@ final class TranslationLogicTests: XCTestCase {
         XCTAssertNil(LocalDictionary.lookup(""))
     }
 
-    // 面板尺寸与常驻窗口包络：任意模式（含翻译 / 会话管理）的岛体必须完全落在窗口加回弹余量以内。
+    // 面板尺寸与常驻窗口包络：任意模式（含翻译 / 会话管理 / 9 组件）的岛体必须完全落在窗口加回弹余量以内。
     func testNotchLayoutEnvelopeCoversAllModes() {
         let screenWidth: CGFloat = 1512
-        for count in 2...8 {
+        XCTAssertEqual(WidgetConfigurationManager.maxWidgets, 9)
+        for count in 2...9 {
             let win = NotchLayout.windowSize(widgetCount: count, screenWidth: screenWidth)
             let maxInnerW = win.width - NotchLayout.overshootMarginH * 2
             let maxInnerH = win.height - NotchLayout.overshootMarginB
-            for mode in [NotchExpandedMode.normal, .add, .question, .translate, .session] {
+            for mode in [NotchExpandedMode.normal, .add, .question, .translate, .session, .quickCapture, .vocabFlashcard, .vocabPK] {
                 let island = NotchLayout.expandedSize(mode: mode, widgetCount: count, screenWidth: screenWidth)
                 XCTAssertLessThanOrEqual(island.width, maxInnerW)
                 XCTAssertLessThanOrEqual(island.height, maxInnerH)
@@ -246,13 +247,13 @@ final class TranslationLogicTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let db = VocabDatabaseManager(userDatabaseURL: dir.appendingPathComponent("test.sqlite3"))
 
-        let (first, existed1) = db.insertOrEncounter(word: "compromise", phonetic: "", pos: "", definition: "", customNote: "note1", tags: "CET6")
+        let (first, existed1) = db.insertOrEncounter(word: "compromise", phonetic: "", pos: "", definition: "", customNote: "note1", tags: "生词")
         XCTAssertFalse(existed1)
         XCTAssertEqual(first.state, .newCaptured)
         XCTAssertEqual(first.encounterCount, 1)
         XCTAssertTrue(first.definition.contains("妥协"))
 
-        let (second, existed2) = db.insertOrEncounter(word: "Compromise", phonetic: "", pos: "", definition: "", customNote: "note2", tags: "CET6")
+        let (second, existed2) = db.insertOrEncounter(word: "Compromise", phonetic: "", pos: "", definition: "", customNote: "note2", tags: "生词")
         XCTAssertTrue(existed2)
         XCTAssertEqual(second.state, .stubborn)
         XCTAssertEqual(second.encounterCount, 2)
@@ -299,6 +300,26 @@ final class TranslationLogicTests: XCTestCase {
         XCTAssertEqual(codexSession.agent, .codex)
         XCTAssertEqual(codexSession.status, .running)
         XCTAssertEqual(codexSession.projectName, "demo")
+
+        // Antigravity 桌面版 Keychain go-keyring-base64 凭据 + retrieveUserQuotaSummary + fetchAvailableModels 解析。
+        let credJSON = #"{"token":{"access_token":"ya29.test_access","refresh_token":"1//test_refresh","expiry":"2026-12-01T00:00:00Z"},"auth_method":"consumer"}"#
+        let encodedSecret = "go-keyring-base64:" + Data(credJSON.utf8).base64EncodedString()
+        let cred = try XCTUnwrap(AntigravityQuotaReader.parseCredentialSecret(encodedSecret))
+        XCTAssertEqual(cred.accessToken, "ya29.test_access")
+        XCTAssertEqual(cred.refreshToken, "1//test_refresh")
+        XCTAssertNotNil(cred.expiry)
+
+        let summaryJSON = Data(#"{"groups":[{"displayName":"Gemini","buckets":[{"bucketId":"gemini-5h","remainingFraction":0.75,"resetTime":"2026-12-01T05:00:00Z"},{"bucketId":"gemini-weekly","remainingFraction":0.9,"resetTime":"2026-12-07T00:00:00Z"}]},{"displayName":"3P","buckets":[{"bucketId":"3p-5h","remainingFraction":0.5,"resetTime":"2026-12-01T03:00:00Z"}]}]}"#.utf8)
+        let summary = try XCTUnwrap(AntigravityQuotaReader.parseQuotaSummaryJSON(summaryJSON, planName: "Pro", now: now))
+        XCTAssertEqual(summary.planName, "Pro")
+        XCTAssertEqual(summary.primary?.usedPercent ?? -1, 25, accuracy: 0.01)
+        XCTAssertEqual(summary.secondary?.usedPercent ?? -1, 10, accuracy: 0.01)
+        XCTAssertEqual(summary.extraPrimary?.usedPercent ?? -1, 50, accuracy: 0.01)
+
+        let modelsJSON = Data(#"{"models":{"gemini-2.5-pro":{"quotaInfo":{"remainingFraction":0.6,"resetTime":"2026-12-01T05:00:00Z"}},"claude-sonnet-4":{"quotaInfo":{"remainingFraction":0.8,"resetTime":"2026-12-01T05:00:00Z"}}}}"#.utf8)
+        let models = try XCTUnwrap(AntigravityQuotaReader.parseAvailableModelsJSON(modelsJSON, planName: "Ultra", now: now))
+        XCTAssertEqual(models.primary?.usedPercent ?? -1, 40, accuracy: 0.01)
+        XCTAssertEqual(models.secondary?.usedPercent ?? -1, 20, accuracy: 0.01)
     }
 
     // claude -p 会注入环境上下文：即使模型带出来了也要剥掉。

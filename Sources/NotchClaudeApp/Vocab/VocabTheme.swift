@@ -354,7 +354,7 @@ struct VocabDerivativeFamilyView: View {
             word: item.word,
             pos: item.pos,
             definition: item.def,
-            tags: "CET6派生"
+            tags: "派生词"
         )
         if !wasExisting, saved.phonetic.isEmpty {
             VocabDictionaryLookup.shared.lookup(word: item.word, db: db) { result in

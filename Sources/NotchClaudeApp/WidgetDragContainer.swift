@@ -18,9 +18,13 @@ struct WidgetDragContainer: View {
         return abs(dragVerticalOffset) > 60
     }
 
+    private var cardSpacing: CGFloat {
+        config.activeDescriptors.count >= 8 ? 8 : 12
+    }
+
     var body: some View {
         GeometryReader { geo in
-            HStack(spacing: 12) {
+            HStack(spacing: cardSpacing) {
                 ForEach(Array(config.activeDescriptors.enumerated()), id: \.element.id) { index, desc in
                     let isDragTarget = draggingID == desc.id
                     desc.viewBuilder(widgetEnv, titleAlignmentFor(index))
@@ -48,7 +52,7 @@ struct WidgetDragContainer: View {
                                         draggingID = desc.id
                                         isDragging = true
                                         let count = CGFloat(config.activeDescriptors.count)
-                                        widgetWidth = (geo.size.width - 12 * (count - 1)) / count
+                                        widgetWidth = (geo.size.width - cardSpacing * (count - 1)) / count
                                         swapAdjustment = 0
                                     }
                                     dragTranslation = value.translation.width
@@ -79,7 +83,7 @@ struct WidgetDragContainer: View {
         guard let id = draggingID,
               let currentIndex = config.activeWidgetIDs.firstIndex(of: id) else { return }
 
-        let step = widgetWidth + 12
+        let step = widgetWidth + cardSpacing
         let effectiveOffset = dragTranslation - swapAdjustment
 
         if effectiveOffset > step / 2, currentIndex < config.activeWidgetIDs.count - 1 {

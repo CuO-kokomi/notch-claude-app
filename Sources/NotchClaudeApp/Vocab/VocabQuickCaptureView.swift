@@ -4,6 +4,7 @@ import SwiftUI
 /// Spotlight / 刘海内 共用的暗色玻璃极速录词视图。
 struct VocabQuickCaptureView: View {
     @ObservedObject var db: VocabDatabaseManager
+    var draft: VocabQuickCaptureDraft? = nil
     var latestTranslationContext: (() -> String?)? = nil
     var onOpenWorkbench: (() -> Void)? = nil
     var onDismiss: () -> Void
@@ -35,11 +36,13 @@ struct VocabQuickCaptureView: View {
     @MainActor
     init(
         db: VocabDatabaseManager? = nil,
+        draft: VocabQuickCaptureDraft? = nil,
         latestTranslationContext: (() -> String?)? = nil,
         onOpenWorkbench: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.db = db ?? .shared
+        self.draft = draft
         self.latestTranslationContext = latestTranslationContext
         self.onOpenWorkbench = onOpenWorkbench
         self.onDismiss = onDismiss
@@ -95,9 +98,23 @@ struct VocabQuickCaptureView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             cachedTranslationContext = normalizedTranslationContext()
+            if let draft, !draft.inputWord.isEmpty || !draft.customNote.isEmpty {
+                inputWord = draft.inputWord
+                customNote = draft.customNote
+                showNoteField = draft.showNoteField
+                if !draft.inputWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    scheduleLookup(for: draft.inputWord)
+                }
+            }
             DispatchQueue.main.async {
                 focusedField = .word
             }
+        }
+        .onChange(of: customNote) { _, newValue in
+            draft?.customNote = newValue
+        }
+        .onChange(of: showNoteField) { _, newValue in
+            draft?.showNoteField = newValue
         }
         .onDisappear {
             pendingLookup?.cancel()
@@ -155,7 +172,10 @@ struct VocabQuickCaptureView: View {
             Spacer(minLength: 4)
 
             Button {
-                quickCaptureCentered.toggle()
+                draft?.inputWord = inputWord
+                draft?.customNote = customNote
+                draft?.showNoteField = showNoteField
+                OverlayPlacement.setCentered(!quickCaptureCentered, for: .quickCapture)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: quickCaptureCentered ? "macwindow" : "menubar.dock.rectangle")
@@ -172,7 +192,7 @@ struct VocabQuickCaptureView: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("切换极速录词的弹出位置（下次呼出生效）")
+            .help(quickCaptureCentered ? "立即切换到刘海内展开" : "立即切换到屏幕居中浮窗")
 
             Button {
                 onDismiss()
@@ -224,6 +244,7 @@ struct VocabQuickCaptureView: View {
                 .focused($focusedField, equals: .word)
                 .onSubmit { saveAndClose() }
                 .onChange(of: inputWord) { _, newValue in
+                    draft?.inputWord = newValue
                     scheduleLookup(for: newValue)
                 }
 
@@ -502,7 +523,7 @@ struct VocabQuickCaptureView: View {
     private var noteEditor: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                Text("真题语境 / 易错笔记")
+                Text("语境例句 / 易错笔记")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.55))
                 Spacer()
@@ -528,7 +549,7 @@ struct VocabQuickCaptureView: View {
 
             ZStack(alignment: .topLeading) {
                 if customNote.isEmpty {
-                    Text("例：24.12 阅读第三篇选词填空，和 considerable 弄混")
+                    Text("例：读文档遇到，容易和 considerable 弄混")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.32))
                         .padding(.horizontal, 6)
@@ -656,6 +677,7 @@ struct VocabQuickCaptureView: View {
 
     private func clearInput() {
         pendingLookup?.cancel()
+        draft?.reset()
         inputWord = ""
         lookupResult = nil
         resolvedWord = nil
@@ -732,7 +754,7 @@ struct VocabQuickCaptureView: View {
             pos: immediateResult?.pos ?? "",
             definition: definition,
             customNote: customNote,
-            tags: "CET6"
+            tags: "生词"
         )
 
         if savedItem.definition.isEmpty {
@@ -758,6 +780,7 @@ struct VocabQuickCaptureView: View {
         withAnimation { isSavedToast = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             pendingLookup?.cancel()
+            draft?.reset()
             inputWord = ""
             customNote = ""
             showNoteField = false

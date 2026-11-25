@@ -48,6 +48,8 @@ final class UsageProvider: ObservableObject {
             UserDefaults.standard.set(selectedAgent.rawValue, forKey: Self.selectedAgentKey)
             if selectedAgent == .codex {
                 runCodexOnlineIfNeeded(force: false)
+            } else if selectedAgent == .antigravity {
+                runAntigravityDesktopIfNeeded(force: false)
             }
         }
     }
@@ -64,6 +66,17 @@ final class UsageProvider: ObservableObject {
     @Published private(set) var codexStatusNote: String?
     @Published private(set) var codexRefreshing = false
 
+    @Published var antigravityDesktopSyncEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(antigravityDesktopSyncEnabled, forKey: Self.antigravityDesktopSyncKey)
+            if antigravityDesktopSyncEnabled {
+                runAntigravityDesktopIfNeeded(force: true)
+            }
+        }
+    }
+    @Published private(set) var antigravityStatusNote: String?
+    @Published private(set) var antigravityRefreshing = false
+
     enum FallbackStatus: Equatable {
         case idle, loading, needsLogin, failed(String)
     }
@@ -71,6 +84,7 @@ final class UsageProvider: ObservableObject {
     nonisolated static let bridgeEnabledKey = "usageBridgeEnabled"
     nonisolated static let selectedAgentKey = "usageSelectedAgent"
     nonisolated static let codexOnlineRefreshKey = "usageCodexOnlineRefresh"
+    nonisolated static let antigravityDesktopSyncKey = "usageAntigravityDesktopSync"
     nonisolated static let dir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-code-notch/statusline")
 
@@ -96,6 +110,9 @@ final class UsageProvider: ObservableObject {
     private var codexOnlineQuota: AgentQuotaSnapshot?
     private var lastCodexRolloutScan: Date = .distantPast
     private var codexOnlineLastAttempt: Date?
+    private var antigravityStatuslineQuota: AgentQuotaSnapshot?
+    private var antigravityDesktopQuota: AgentQuotaSnapshot?
+    private var antigravityDesktopLastAttempt: Date?
     private static let codexRolloutInterval: TimeInterval = 10
 
     init(directory: URL = UsageProvider.dir) {
@@ -103,6 +120,11 @@ final class UsageProvider: ObservableObject {
         let savedAgent = UserDefaults.standard.string(forKey: Self.selectedAgentKey)
         self.selectedAgent = AIAgentKind(looseRawValue: savedAgent) ?? .claude
         self.codexOnlineRefreshEnabled = UserDefaults.standard.bool(forKey: Self.codexOnlineRefreshKey)
+        if UserDefaults.standard.object(forKey: Self.antigravityDesktopSyncKey) == nil {
+            self.antigravityDesktopSyncEnabled = true
+        } else {
+            self.antigravityDesktopSyncEnabled = UserDefaults.standard.bool(forKey: Self.antigravityDesktopSyncKey)
+        }
         // 不在 init 里做 IO：lazy provider 首次被 SwiftUI 访问时可能正处在视图图更新中。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             self?.refresh()
@@ -141,6 +163,7 @@ final class UsageProvider: ObservableObject {
             runCodexOnlineIfNeeded(force: true, bypassToggle: true)
         case .antigravity:
             refresh(forceCodexRollout: false)
+            runAntigravityDesktopIfNeeded(force: true, bypassToggle: true)
         }
     }
 
@@ -162,14 +185,14 @@ final class UsageProvider: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.apply(snapshot)
-                if self.antigravityQuota != agy {
-                    self.antigravityQuota = agy
-                }
+                self.antigravityStatuslineQuota = agy
+                self.publishAntigravityQuota()
                 if shouldScanCodex {
                     self.codexRolloutQuota = codex
                     self.publishCodexQuota()
                 }
                 self.runCodexOnlineIfNeeded(force: false)
+                self.runAntigravityDesktopIfNeeded(force: false)
             }
         }
     }
@@ -179,6 +202,40 @@ final class UsageProvider: ObservableObject {
         publishRates()
         if contexts != snapshot.contexts { contexts = snapshot.contexts }
         runFallbackIfStale()
+    }
+
+    // 合并 Antigravity CLI statusLine 与桌面版 Cloud Code API 两份来源，取较新一份并保留上下文/套餐元数据。
+    private func publishAntigravityQuota() {
+        let passive = antigravityStatuslineQuota
+        let desktop = antigravityDesktopQuota
+
+        var merged: AgentQuotaSnapshot?
+        switch (passive, desktop) {
+        case (nil, nil):
+            merged = nil
+        case let (p?, nil):
+            merged = p
+        case let (nil, d?):
+            merged = d
+        case let (p?, d?):
+            if d.hasRates && (!p.hasRates || d.updatedAt >= p.updatedAt) {
+                var combined = d
+                if combined.contextPercent == nil { combined.contextPercent = p.contextPercent }
+                if combined.modelName == nil { combined.modelName = p.modelName }
+                merged = combined
+            } else {
+                var combined = p
+                if combined.planName == nil { combined.planName = d.planName }
+                merged = combined
+            }
+        }
+
+        if antigravityQuota != merged {
+            antigravityQuota = merged
+        }
+        if !antigravityRefreshing, let note = merged?.sourceNote, antigravityStatusNote == nil {
+            antigravityStatusNote = note
+        }
     }
 
     // 合并 Codex 被动 rollout 与在线 wham/usage 两份来源，取较新的一份并保留上下文/模型元数据。
@@ -244,6 +301,7 @@ final class UsageProvider: ObservableObject {
         if expanded {
             runFallbackIfStale()
             runCodexOnlineIfNeeded(force: false)
+            runAntigravityDesktopIfNeeded(force: false)
         }
     }
 
@@ -312,6 +370,40 @@ final class UsageProvider: ObservableObject {
                     self.publishCodexQuota()
                 case .failure(let error):
                     self.codexStatusNote = error.displayMessage
+                }
+            }
+        }
+    }
+
+    // 桌面版 Antigravity 额度同步：当 CLI statusLine 无新鲜数据时，按需只读本机凭据查 Cloud Code 配额。
+    private func runAntigravityDesktopIfNeeded(force: Bool, bypassToggle: Bool = false) {
+        guard !antigravityRefreshing else { return }
+        if !bypassToggle && !antigravityDesktopSyncEnabled { return }
+        if !force {
+            guard isPanelExpanded, isWidgetActive, selectedAgent == .antigravity else { return }
+            let now = Date()
+            if let quota = antigravityQuota, quota.hasRates, now.timeIntervalSince(quota.updatedAt) < Self.fallbackInterval {
+                return
+            }
+            if let last = antigravityDesktopLastAttempt, now.timeIntervalSince(last) < Self.fallbackInterval {
+                return
+            }
+        }
+        antigravityRefreshing = true
+        antigravityDesktopLastAttempt = Date()
+        antigravityStatusNote = "正在读取 Antigravity 额度…"
+        Task.detached(priority: .utility) {
+            let result = await AntigravityQuotaReader.fetchFromDesktopAPI()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.antigravityRefreshing = false
+                switch result {
+                case .success(let snapshot):
+                    self.antigravityDesktopQuota = snapshot
+                    self.antigravityStatusNote = snapshot.sourceNote
+                    self.publishAntigravityQuota()
+                case .failure(let error):
+                    self.antigravityStatusNote = error.displayMessage
                 }
             }
         }

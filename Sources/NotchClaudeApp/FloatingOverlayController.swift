@@ -1,11 +1,35 @@
 import AppKit
 import SwiftUI
 
+// 支持在「屏幕居中浮窗 ↔ 刘海内展开」之间自由切换的三个重交互功能。
+enum OverlayFeature: String {
+    case translate
+    case sessionManager
+    case quickCapture
+
+    var defaultsKey: String {
+        switch self {
+        case .translate: OverlayPlacement.translateCenteredKey
+        case .sessionManager: OverlayPlacement.sessionCenteredKey
+        case .quickCapture: OverlayPlacement.quickCaptureCenteredKey
+        }
+    }
+
+    var notchMode: NotchExpandedMode {
+        switch self {
+        case .translate: .translate
+        case .sessionManager: .session
+        case .quickCapture: .quickCapture
+        }
+    }
+}
+
 // 三个重交互弹层的显示位置：默认屏幕居中 Spotlight 浮窗，设置里可各自切回「刘海内」。
 enum OverlayPlacement {
     static let quickCaptureCenteredKey = "overlayQuickCaptureCentered"
     static let translateCenteredKey = "overlayTranslateCentered"
     static let sessionCenteredKey = "overlaySessionCentered"
+    static let switchNotification = Notification.Name("NotchOverlayPlacementSwitch")
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -29,22 +53,52 @@ enum OverlayPlacement {
         get { UserDefaults.standard.bool(forKey: sessionCenteredKey) }
         set { UserDefaults.standard.set(newValue, forKey: sessionCenteredKey) }
     }
+
+    static func isCentered(_ feature: OverlayFeature) -> Bool {
+        UserDefaults.standard.bool(forKey: feature.defaultsKey)
+    }
+
+    // 写入偏好并通知控制器：如果该窗口当前正开着，立刻以平滑动画在居中浮窗与刘海之间切换过去。
+    static func setCentered(
+        _ centered: Bool,
+        for feature: OverlayFeature,
+        translateStartPage: TranslationView.Page? = nil
+    ) {
+        UserDefaults.standard.set(centered, forKey: feature.defaultsKey)
+        var info: [AnyHashable: Any] = [
+            "feature": feature.rawValue,
+            "centered": centered,
+        ]
+        if let translateStartPage {
+            info["translatePage"] = translateStartPage
+        }
+        NotificationCenter.default.post(name: switchNotification, object: nil, userInfo: info)
+    }
 }
 
-// 由控制器路由给刘海内部打开的请求（当对应功能被设为「刘海内」时使用）。
+// 由控制器路由给刘海内部打开或收起的请求（不走全局通知，避免误关正在弹出的居中浮窗）。
 enum NotchOpenRequest {
-    case translate(focusInput: Bool)
+    case translate(focusInput: Bool, startPage: TranslationView.Page = .main)
     case sessionManager
     case quickCapture
     case vocabFlashcards(stubbornOnly: Bool)
     case vocabPK
+    case collapse
 }
 
 // 居中浮窗承载的内容类型。
 enum FloatingOverlayKind: Equatable {
-    case translate(focusInput: Bool)
+    case translate(focusInput: Bool, startPage: TranslationView.Page = .main)
     case sessionManager
     case quickCapture
+
+    var feature: OverlayFeature {
+        switch self {
+        case .translate: .translate
+        case .sessionManager: .sessionManager
+        case .quickCapture: .quickCapture
+        }
+    }
 
     var preferredSize: CGSize {
         switch self {
@@ -70,6 +124,8 @@ final class FloatingOverlayController {
     private var hostingView: NSHostingView<AnyView>?
     // 驱动内容轻微缩放+透明度入场，每次切换内容递增 token。
     private var presentationID = UUID()
+    // 防止点开浮窗的同一次点击事件落入点击穿透监视器造成误关。
+    private var monitorInstallTask: DispatchWorkItem?
 
     // 浮窗里放动态内容时的自定义视图提供者（录词页合并后通过此处注入）。
     var quickCaptureBuilder: ((@escaping () -> Void) -> AnyView)?
@@ -90,13 +146,22 @@ final class FloatingOverlayController {
     }
 
     var isVisible: Bool {
-        panel?.isVisible == true
+        panel?.isVisible == true && currentKind != nil
     }
 
-    func show(_ kind: FloatingOverlayKind) {
+    var activeFeature: OverlayFeature? {
+        guard isVisible else { return nil }
+        return currentKind?.feature
+    }
+
+    func show(
+        _ kind: FloatingOverlayKind,
+        fromNotchRect: NSRect? = nil,
+        toggleIfSameQuickCapture: Bool = true
+    ) {
         let isSameKindVisible = isVisible && currentKind == kind
-        // 再次按 ⌥Space 录词时切换开关，手感与原单词复习 App 一致。
-        if case .quickCapture = kind, isSameKindVisible {
+        // 再次按 ⌥Space 录词时切换开关，手感与独立录词工具一致。
+        if toggleIfSameQuickCapture, case .quickCapture = kind, isSameKindVisible {
             hide()
             return
         }
@@ -106,7 +171,7 @@ final class FloatingOverlayController {
 
         let size = kind.preferredSize
         let panel = ensurePanel(size: size)
-        let content = makeRootView(for: kind, size: size)
+        let content = makeRootView(for: kind, size: size, skipScaleBounce: fromNotchRect != nil)
 
         if let hosting = hostingView {
             hosting.rootView = content
@@ -119,23 +184,69 @@ final class FloatingOverlayController {
 
         let targetFrame = centeredFrame(for: size)
         let wasVisible = panel.isVisible
-        panel.setFrame(targetFrame, display: true, animate: false)
-        if !wasVisible {
-            panel.alphaValue = 0
-        }
-        panel.orderFrontRegardless()
-        DispatchQueue.main.async { [weak panel] in
-            panel?.makeKey()
-        }
 
-        if !wasVisible {
+        if let notchRect = fromNotchRect {
+            // 从刘海平顺滑出落到屏幕中央：起止帧平滑插值 + 渐显，体现空间连续性。
+            let startFrame = interpolatedFrame(from: notchRect, to: targetFrame, progress: 0.35)
+            panel.setFrame(startFrame, display: true, animate: false)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            DispatchQueue.main.async { [weak panel] in
+                panel?.makeKey()
+            }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.16
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.duration = 0.28
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                panel.animator().setFrame(targetFrame, display: true)
                 panel.animator().alphaValue = 1
             }
+        } else {
+            panel.setFrame(targetFrame, display: true, animate: false)
+            if !wasVisible {
+                panel.alphaValue = 0
+            }
+            panel.orderFrontRegardless()
+            DispatchQueue.main.async { [weak panel] in
+                panel?.makeKey()
+            }
+            if !wasVisible {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.18
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    panel.animator().alphaValue = 1
+                }
+            }
         }
-        installOutsideClickMonitors()
+
+        scheduleInstallOutsideClickMonitors()
+    }
+
+    // 从居中浮窗丝滑收回刘海：向刘海目标位置滑行缩放并淡出，与刘海展开弹簧交接。
+    func transitionToNotch(targetRect: NSRect, completion: (() -> Void)? = nil) {
+        removeOutsideClickMonitors()
+        guard let panel, panel.isVisible else {
+            currentKind = nil
+            completion?()
+            return
+        }
+        currentKind = nil
+        panel.makeFirstResponder(nil)
+        let glideTarget = interpolatedFrame(from: panel.frame, to: targetRect, progress: 0.72)
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.24
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().setFrame(glideTarget, display: true)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.currentKind == nil {
+                    self.panel?.orderOut(nil)
+                    self.panel?.alphaValue = 1
+                }
+                completion?()
+            }
+        })
     }
 
     func hide() {
@@ -148,7 +259,7 @@ final class FloatingOverlayController {
         currentKind = nil
         panel.makeFirstResponder(nil)
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
+            ctx.duration = 0.14
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
@@ -167,15 +278,16 @@ final class FloatingOverlayController {
 
     // MARK: - 构建内容
 
-    private func makeRootView(for kind: FloatingOverlayKind, size: CGSize) -> AnyView {
+    private func makeRootView(for kind: FloatingOverlayKind, size: CGSize, skipScaleBounce: Bool) -> AnyView {
         let onClose: () -> Void = { [weak self] in self?.hide() }
         let inner: AnyView
         switch kind {
-        case .translate(let focusInput):
+        case .translate(let focusInput, let startPage):
             inner = AnyView(
                 TranslationView(
                     provider: widgetEnv.translator,
                     focusInputOnAppear: focusInput,
+                    startPage: startPage,
                     onClose: onClose
                 )
             )
@@ -196,6 +308,7 @@ final class FloatingOverlayController {
                 inner = AnyView(
                     VocabQuickCaptureView(
                         db: widgetEnv.vocab,
+                        draft: widgetEnv.quickCaptureDraft,
                         latestTranslationContext: { [weak widgetEnv] in widgetEnv?.latestTranslationContext() },
                         onOpenWorkbench: {
                             onClose()
@@ -207,7 +320,7 @@ final class FloatingOverlayController {
             }
         }
         return AnyView(
-            FloatingOverlayShell(presentationID: presentationID, size: size) {
+            FloatingOverlayShell(presentationID: presentationID, size: size, skipScaleBounce: skipScaleBounce) {
                 inner
             }
         )
@@ -249,7 +362,27 @@ final class FloatingOverlayController {
         return NSRect(x: x, y: y, width: width, height: height)
     }
 
+    private func interpolatedFrame(from a: NSRect, to b: NSRect, progress t: CGFloat) -> NSRect {
+        NSRect(
+            x: a.origin.x + (b.origin.x - a.origin.x) * t,
+            y: a.origin.y + (b.origin.y - a.origin.y) * t,
+            width: a.size.width + (b.size.width - a.size.width) * t,
+            height: a.size.height + (b.size.height - a.size.height) * t
+        )
+    }
+
     // MARK: - 点窗外关闭
+
+    private func scheduleInstallOutsideClickMonitors() {
+        removeOutsideClickMonitors()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.currentKind != nil else { return }
+            self.installOutsideClickMonitors()
+        }
+        monitorInstallTask = task
+        // 延后到下一个 runloop 再挂点击监视，避开触发打开浮窗的那一次点击事件。
+        DispatchQueue.main.async(execute: task)
+    }
 
     private func installOutsideClickMonitors() {
         guard globalClickMonitor == nil, localClickMonitor == nil else { return }
@@ -263,6 +396,8 @@ final class FloatingOverlayController {
     }
 
     private func removeOutsideClickMonitors() {
+        monitorInstallTask?.cancel()
+        monitorInstallTask = nil
         if let globalClickMonitor {
             NSEvent.removeMonitor(globalClickMonitor)
             self.globalClickMonitor = nil
@@ -274,7 +409,7 @@ final class FloatingOverlayController {
     }
 
     private func hideIfOutside() {
-        guard let panel, panel.isVisible else { return }
+        guard let panel, panel.isVisible, currentKind != nil else { return }
         // Menu / Popover 等系统附着子窗口不算“点到窗外”，否则点语言下拉菜单会误关浮窗。
         if panel.attachedSheet != nil { return }
         let mouse = NSEvent.mouseLocation
@@ -296,6 +431,7 @@ final class FloatingOverlayController {
 private struct FloatingOverlayShell<Content: View>: View {
     let presentationID: UUID
     let size: CGSize
+    var skipScaleBounce: Bool = false
     @ViewBuilder let content: () -> Content
     @AppStorage(GlassStyle.key) private var glassStyleRaw = GlassStyle.deep.rawValue
     private var glassStyle: GlassStyle { GlassStyle(rawValue: glassStyleRaw) ?? .deep }
@@ -310,17 +446,25 @@ private struct FloatingOverlayShell<Content: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(shape)
-        .scaleEffect(appeared ? 1.0 : 0.96)
+        .scaleEffect(appeared || skipScaleBounce ? 1.0 : 0.96)
         .onAppear {
-            appeared = false
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            if skipScaleBounce {
                 appeared = true
+            } else {
+                appeared = false
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                    appeared = true
+                }
             }
         }
         .onChange(of: presentationID) { _, _ in
-            appeared = false
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            if skipScaleBounce {
                 appeared = true
+            } else {
+                appeared = false
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                    appeared = true
+                }
             }
         }
     }

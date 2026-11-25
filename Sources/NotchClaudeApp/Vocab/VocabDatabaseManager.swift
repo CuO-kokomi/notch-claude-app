@@ -325,7 +325,7 @@ final class VocabDatabaseManager: ObservableObject {
         pos: String = "",
         definition: String = "",
         customNote: String = "",
-        tags: String = "CET6"
+        tags: String = "生词"
     ) -> (item: WordItem, wasExisting: Bool) {
         let cleanWord = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanWord.isEmpty else {
@@ -879,7 +879,7 @@ final class VocabDatabaseManager: ObservableObject {
         pos: String = "",
         definition: String = "",
         customNote: String = "",
-        tags: String = "CET6导入",
+        tags: String = "词表导入",
         reload: Bool = true
     ) -> Bool {
         let clean = word.trimmingCharacters(in: .whitespacesAndNewlines)

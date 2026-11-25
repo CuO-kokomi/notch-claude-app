@@ -103,7 +103,7 @@ struct VocabWorkbenchView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("硬骨头词卡")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("CET-6 HARDCORE")
+                    Text("HARDCORE VOCAB")
                         .font(.system(size: 8.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .tracking(0.6)
@@ -361,7 +361,7 @@ private struct VocabDashboardView: View {
                 ) { onStartPK() }
 
                 ModeCard(
-                    title: "考前遮挡速刷",
+                    title: "遮挡速刷",
                     subtitle: "\(db.allUserWords.count) 词 · 键盘移行揭晓",
                     icon: "eye.slash",
                     tint: VocabTheme.info,
@@ -381,7 +381,7 @@ private struct VocabDashboardView: View {
                     icon: db.allUserWords.isEmpty ? "tray.and.arrow.down" : "line.3.horizontal.decrease.circle",
                     title: db.allUserWords.isEmpty ? "词库还是空的" : "没有匹配的词",
                     message: db.allUserWords.isEmpty
-                        ? "用 ⌥Space 速录一个真题生词，或先导入一组六级高频示例词。"
+                        ? "用 ⌥Space 速录一个生词，或先导入一组高频示例词。"
                         : "换个关键词、清除状态筛选，或直接开始自由复习。"
                 ) {
                     HStack(spacing: 10) {
@@ -697,16 +697,16 @@ private struct VocabDashboardView: View {
 
     private func populatePresets() {
         let presets: [(String, String)] = [
-            ("considerate", "24.12阅读选词填空与 considerable 易混"),
-            ("considerable", "数量相当大的，写作高分替换词"),
+            ("considerate", "体贴的，注意和 considerable 区分"),
+            ("considerable", "数量相当大的，常用高频替换词"),
             ("compliment", "赞扬称赞，I love compliments"),
             ("complement", "补充物，互补相称"),
             ("ingenious", "精巧聪颖的，天才般的解法"),
-            ("adapt", "适应改编，真题高频"),
+            ("adapt", "适应改编，注意与 adopt 区分"),
             ("persecute", "残酷迫害"),
             ("prosecute", "依法提起公诉"),
-            ("facilitate", "促进推动，作文高频词"),
-            ("mitigate", "缓解减缓气候变化"),
+            ("facilitate", "促进推动，写作高频词"),
+            ("mitigate", "缓解减缓风险或影响"),
         ]
         for (word, note) in presets {
             db.insertOrEncounter(word: word, customNote: note)
@@ -1087,7 +1087,7 @@ private struct VocabWordEditorSheet: View {
                         )
                         .overlay(alignment: .topLeading) {
                             if customNote.isEmpty {
-                                Text("真题原句、易错点、记忆口诀…")
+                                Text("语境原句、易错点、记忆口诀…")
                                     .font(.system(size: 13))
                                     .foregroundStyle(.secondary.opacity(0.6))
                                     .padding(.top, 12)
@@ -1345,7 +1345,7 @@ private struct VocabWorkbenchFlashcardView: View {
 
                                 if isEditingNote {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Text("编辑个人笔记/真题原句：")
+                                        Text("编辑个人笔记 / 语境原句：")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         TextField("笔记…", text: $editedNote)
@@ -1361,7 +1361,7 @@ private struct VocabWorkbenchFlashcardView: View {
                                     HStack(alignment: .top, spacing: 6) {
                                         Image(systemName: "text.quote")
                                             .foregroundStyle(.secondary)
-                                        Text(card.customNote.isEmpty ? "点击添加真题原句或个人易错笔记 (E)…" : card.customNote)
+                                        Text(card.customNote.isEmpty ? "点击添加语境原句或个人易错笔记 (E)…" : card.customNote)
                                             .font(.system(size: 13))
                                             .foregroundStyle(card.customNote.isEmpty ? Color.secondary.opacity(0.6) : Color.primary)
                                             .italic(card.customNote.isEmpty)
@@ -1660,7 +1660,7 @@ private struct VocabWorkbenchFlashcardView: View {
 
     private var emptyStateSubtitle: String {
         if db.allUserWords.isEmpty {
-            return "按 ⌥Space 或点击【速录】添加第一个六级生词吧！"
+            return "按 ⌥Space 或点击【速录】添加第一个生词吧！"
         }
         if filterStubbornOnly {
             return "死磕区已经清空，继续保持。"
@@ -2159,7 +2159,7 @@ private struct WorkbenchPKOptionCard: View {
     }
 }
 
-// MARK: - 4. 考前遮挡速刷表
+// MARK: - 4. 遮挡速刷表
 
 private enum VocabOcclusionMode: String, CaseIterable, Identifiable {
     case none = "全部显示"
@@ -2199,7 +2199,7 @@ private struct VocabOcclusionTableView: View {
                     Image(systemName: "eye.slash")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(VocabTheme.info)
-                    Text("考前遮挡速刷表")
+                    Text("遮挡速刷表")
                         .font(.system(size: 14, weight: .semibold))
                     Text("\(filteredWords.count) 词")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
@@ -2554,11 +2554,11 @@ private struct VocabOcclusionTableView: View {
     private func exportVocabulary() {
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        savePanel.nameFieldStringValue = "六级生词复习表_\(ISO8601DateFormatter().string(from: Date()).prefix(10)).md"
+        savePanel.nameFieldStringValue = "生词复习表_\(ISO8601DateFormatter().string(from: Date()).prefix(10)).md"
 
         if savePanel.runModal() == .OK, let url = savePanel.url {
             let words = filteredWords
-            var content = "# 六级硬骨头生词复习表\n\n"
+            var content = "# 硬骨头生词复习表\n\n"
             content += "导出时间: \(Date())\n"
             content += "导出词数: \(words.count) | 死磕区词数: \(words.filter { $0.isStubborn }.count)\n\n"
             content += "| 状态 | 单词 | 音标 | 词性 | 中文释义 | 重逢/错误次数 | 个人笔记 |\n"
@@ -2625,10 +2625,19 @@ private struct VocabSettingsView: View {
             }
 
             Section("弹层显示位置") {
-                Toggle("极速录词使用屏幕居中浮窗", isOn: $quickCaptureCentered)
-                Toggle("翻译面板使用屏幕居中浮窗", isOn: $translateCentered)
-                Toggle("会话管理使用屏幕居中浮窗", isOn: $sessionCentered)
-                Text("关闭对应开关后，功能将回落到灵动岛刘海内展开。")
+                Toggle("极速录词使用屏幕居中浮窗", isOn: Binding(
+                    get: { quickCaptureCentered },
+                    set: { OverlayPlacement.setCentered($0, for: .quickCapture) }
+                ))
+                Toggle("翻译面板使用屏幕居中浮窗", isOn: Binding(
+                    get: { translateCentered },
+                    set: { OverlayPlacement.setCentered($0, for: .translate) }
+                ))
+                Toggle("会话管理使用屏幕居中浮窗", isOn: Binding(
+                    get: { sessionCentered },
+                    set: { OverlayPlacement.setCentered($0, for: .sessionManager) }
+                ))
+                Text("关闭对应开关后，功能将立刻切换回灵动岛刘海内展开。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -2665,10 +2674,9 @@ private struct VocabSettingsView: View {
                         NSWorkspace.shared.open(db.userDatabaseURL.deletingLastPathComponent())
                     }
                 }
-                Text("路径：\(db.userDatabaseURL.path)")
+                Text("所有生词、复习日志与离线音频缓存均保存在本机。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
             }
 
             Section("备份与恢复") {
@@ -2706,7 +2714,7 @@ private struct VocabSettingsView: View {
             }
 
             Section("关于词典与开源许可") {
-                Text("硬骨头词卡 · CET-6 HardCore — 专治屡背屡忘、形近易混与同根派生。")
+                Text("硬骨头词卡 — 专治屡背屡忘、形近易混与同根派生。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text("内置离线词库 \(db.dictionaryWordCount()) 词，含 ECDICT 子集（MIT License）。形近辨析题库 \(db.curatedConfusables.count) 对。")
@@ -2876,7 +2884,7 @@ private struct VocabSettingsView: View {
                 var pos = ""
                 var definition = ""
                 var note = ""
-                var tags = "CET6导入"
+                var tags = "词表导入"
                 if fields.count >= 5 {
                     phonetic = field(1)
                     pos = field(2)

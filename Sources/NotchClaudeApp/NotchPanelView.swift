@@ -10,6 +10,7 @@ struct NotchPanelView: View {
     // 翻译模式：⌥D / ⌥S / ⌥A 或卡片打开，整块显示原文 / 译文；常驻到 ✗、Esc 或点面板外。
     @State private var isTranslateMode = false
     @State private var translateFocusInput = false
+    @State private var translateStartPage: TranslationView.Page = .main
     // 刘海内生词模式（录词 / 闪卡 / 形近词 PK）。
     @State private var vocabMode: NotchVocabMode? = nil
     @State private var isLocked = false
@@ -503,6 +504,7 @@ struct NotchPanelView: View {
                 TranslationView(
                     provider: widgetEnv.translator,
                     focusInputOnAppear: translateFocusInput,
+                    startPage: translateStartPage,
                     onClose: collapseAfterAction
                 )
                 .transition(modeContentTransition)
@@ -573,6 +575,7 @@ struct NotchPanelView: View {
         case .quickCapture:
             VocabQuickCaptureView(
                 db: widgetEnv.vocab,
+                draft: widgetEnv.quickCaptureDraft,
                 latestTranslationContext: { widgetEnv.latestTranslationContext() },
                 onOpenWorkbench: {
                     collapseAfterAction()
@@ -603,11 +606,15 @@ struct NotchPanelView: View {
     }
 
     private func handleOpenRequest(_ request: NotchOpenRequest) {
+        if case .collapse = request {
+            collapseAfterAction()
+            return
+        }
         modeResetTask?.cancel()
         modeResetTask = nil
         switch request {
-        case .translate(let focusInput):
-            openTranslator(focusInput: focusInput)
+        case .translate(let focusInput, let startPage):
+            openTranslator(focusInput: focusInput, startPage: startPage)
         case .sessionManager:
             collapseTask?.cancel()
             isAddMode = false
@@ -644,15 +651,18 @@ struct NotchPanelView: View {
             isQuestionMode = false
             vocabMode = .pk
             expandNow()
+        case .collapse:
+            break
         }
     }
 
     // 快捷键可能在面板收起、鼠标远在别处时触发：窗口已常驻最大包络，直接切模式并同步弹簧展开。
-    private func openTranslator(focusInput: Bool) {
+    private func openTranslator(focusInput: Bool, startPage: TranslationView.Page = .main) {
         modeResetTask?.cancel()
         modeResetTask = nil
         collapseTask?.cancel()
         translateFocusInput = focusInput
+        translateStartPage = startPage
         isAddMode = false
         isSessionMode = false
         isQuestionMode = false
