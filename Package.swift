@@ -12,7 +12,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "NotchClaudeApp",
-            path: "Sources/NotchClaudeApp"
+            path: "Sources/NotchClaudeApp",
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .testTarget(
             name: "NotchClaudeAppTests",

@@ -42,8 +42,12 @@ final class TranslationProvider: ObservableObject {
     @Published private(set) var needsLanguageDownload = false
     @Published private(set) var downloadRequest: LanguagePair?
     private var autoPrepared = false
+    private var pending: (source: String, from: TranslateLanguage?, to: TranslateLanguage, refine: Bool)?
     private var retryingAfterDownload = false
-    @Published private(set) var dictionaryEntry: String?
+    @Published private(set) var dictionaryEntry: DictionaryEntry?
+    // 当前 result 是词典释义（不是机器翻译）：卡片只在词典区显示，避免同一段文字出现两遍。
+    @Published private(set) var resultFromDictionary = false
+    private var dictionaryLookupToken = UUID()
     @Published private(set) var history: [TranslationRecord] = []
     // 卡片上展示的最近一条（复制即译 / 任意入口的最新结果）。
     @Published private(set) var latest: TranslationRecord?
@@ -159,6 +163,9 @@ final class TranslationProvider: ObservableObject {
         needsLanguageDownload = false
         if retryingAfterDownload { retryingAfterDownload = false } else { autoPrepared = false }
         dictionaryEntry = nil
+        resultFromDictionary = false
+        let lookupToken = UUID()
+        dictionaryLookupToken = lookupToken
         guard !source.isEmpty else {
             isTranslating = false
             return
@@ -167,8 +174,32 @@ final class TranslationProvider: ObservableObject {
         detectedSource = detected
         let to = detected == target ? target.alternate() : target
         effectiveTarget = to
-        if DictionaryLookup.isSingleWord(source) {
-            dictionaryEntry = DictionaryLookup.define(source)
+
+        // 单词查词（英→中）：离线词典（ECDICT）优先，命中就直接出结构化结果，不用等机器翻译。
+        if DictionaryLookup.isSingleWord(source), detected == .en, to.isChinese {
+            if let local = LocalDictionary.lookup(source) {
+                dictionaryEntry = local
+                result = local.definition
+                resultFromDictionary = true
+                isTranslating = false
+                record(source: source, result: local.definition, from: detected, to: to)
+                if allowAutoRefine && self.autoRefine { refine() }
+                return
+            }
+            // 离线没收录：先用系统词典 / 在线缓存兜底，同时补一次有道（结果会写回本地缓存）。
+            dictionaryEntry = OnlineDictionary.cached(source) ?? DictionaryLookup.systemEntry(source)
+            OnlineDictionary.lookup(source) { [weak self] entry in
+                Task { @MainActor in
+                    guard let self, self.dictionaryLookupToken == lookupToken, let entry else { return }
+                    self.dictionaryEntry = entry
+                    if self.result.isEmpty {
+                        self.result = entry.definition
+                        self.resultFromDictionary = true
+                        self.isTranslating = false
+                        self.record(source: source, result: entry.definition, from: detected, to: to)
+                    }
+                }
+            }
         }
 
         // 没有系统翻译（老系统）就直接走精翻引擎。
@@ -182,6 +213,7 @@ final class TranslationProvider: ObservableObject {
                 let text = try await AppleTranslator.translate(source, from: detected ?? .en, to: to)
                 guard let self, !Task.isCancelled else { return }
                 self.result = text
+                self.resultFromDictionary = false
                 self.isTranslating = false
                 self.record(source: source, result: text, from: detected, to: to)
                 if allowAutoRefine && self.autoRefine { self.refine() }
@@ -193,7 +225,8 @@ final class TranslationProvider: ObservableObject {
                         // 系统翻译首次会话常报「语言包未安装」，准备一次会话后重试即可（等同点「下载语言包」）。
                         self.autoPrepared = true
                         self.isTranslating = true
-                        self.downloadRequest = LanguagePair(source: detected ?? .en, target: to)
+                        self.pending = (source, detected, to, allowAutoRefine && self.autoRefine)
+                        self.downloadRequest = LanguagePair(source: detected ?? .en, target: to, text: source)
                         return
                     }
                     self.needsLanguageDownload = true
@@ -255,6 +288,8 @@ final class TranslationProvider: ObservableObject {
         refined = ""
         errorText = nil
         dictionaryEntry = nil
+        resultFromDictionary = false
+        dictionaryLookupToken = UUID()
         needsLanguageDownload = false
     }
 
@@ -266,11 +301,26 @@ final class TranslationProvider: ObservableObject {
         detectedSource = record.sourceLanguage
         effectiveTarget = record.targetLanguage
         errorText = nil
-        dictionaryEntry = DictionaryLookup.isSingleWord(record.source) ? DictionaryLookup.define(record.source) : nil
+        dictionaryLookupToken = UUID()
+        let entry = DictionaryLookup.isSingleWord(record.source) ? DictionaryLookup.entry(record.source) : nil
+        dictionaryEntry = entry
+        // 打开的历史如果就是词典释义，就别在译文区再重复一遍。
+        resultFromDictionary = entry != nil && record.result == entry?.definition
     }
 
-    func languagePackFinished(error: Error?) {
+    func languagePackFinished(error: Error?, translated: String? = nil) {
         downloadRequest = nil
+        if error == nil, let translated, !translated.isEmpty, let job = pending {
+            pending = nil
+            result = translated
+            resultFromDictionary = false
+            isTranslating = false
+            errorText = nil
+            record(source: job.source, result: translated, from: job.from, to: job.to)
+            if job.refine { refine() }
+            return
+        }
+        pending = nil
         if let error {
             isTranslating = false
             needsLanguageDownload = true

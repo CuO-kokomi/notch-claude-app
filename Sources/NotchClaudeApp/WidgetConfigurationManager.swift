@@ -6,7 +6,7 @@ final class WidgetConfigurationManager: ObservableObject {
         didSet { save() }
     }
 
-    static let minWidgets = 2
+    nonisolated static let minWidgets = 2
     nonisolated static let maxWidgets = 8
 
     private let key = "activeWidgetIDs"

@@ -14,7 +14,7 @@
 ## v7.0 新特性
 
 - **用量额度**：新增「用量」组件，5 小时 / 7 天额度两个环 + 重置倒计时，5 小时额度用到 90% 发一次提醒；Claude 卡片标题的上下文百分比改用 Claude Code 官方实时数据（不再靠 200k / 1M 猜）。数据来自 statusline 桥——透明接管 `statusLine`，先存一份输入再原样交给你原来的命令（如 claude-hud），显示逐字节不变；右键「用量额度」关掉即还原。只用桌面版、或终端会话都关了时（读数超过 5 分钟没更新），展开面板时后台跑一次 `claude -p "/usage"` 兜底——官方客户端自己查额度，0 token、不调模型，每 5 分钟至多一次
-- **翻译卡片**：Apple 系统翻译离线秒出 + 一键精翻（本机 `claude -p` 走订阅额度，或任意 OpenAI 兼容接口：DeepSeek / 智谱 GLM / 硅基流动 / Kimi / Ollama / 自建反代，流式输出）。四种入口：**⌥D 划词**、**⌥S 截图 OCR**、**⌥A 输入**、**复制即译**（只用本地系统翻译，剪贴板不外发）；目标语言可切换并记住，原文已是目标语言时自动反向；单词查系统词典、朗读、点击复制、最近 30 条历史
+- **翻译卡片**：Apple 系统翻译离线秒出 + 一键精翻（本机 `claude -p` 走订阅额度，或任意 OpenAI 兼容接口：DeepSeek / 智谱 GLM / 硅基流动 / Kimi / Ollama / 自建反代，流式输出）。四种入口：**⌥D 划词**、**⌥S 截图 OCR**、**⌥A 输入**、**复制即译**（只用本地系统翻译，剪贴板不外发）；目标语言可切换并记住，原文已是目标语言时自动反向；单词优先查内置离线词典（ECDICT 17k 词：音标 / 词性 / 多义项 / 同根派生 / 词形还原，毫秒级出结果），未收录时自动用有道在线补全并缓存、系统词典兜底；朗读、点击复制、最近 30 条历史
 - **刘海里答选择题**：Claude 调用 AskUserQuestion 时，展开面板直接变成题目 + 选项卡片，支持多题逐题作答、多选确认，答案经 hook 回传；想补充说明点「去终端回答」，自动切到那个终端
 - **一键跳回终端**：点 Claude 卡片里的会话、或点系统通知，直接切到那个会话所在的终端标签页（Terminal / Otty / iTerm2 按 tty 精确到标签，其它终端与 Claude 桌面版切到 App）
 - **状态更准（hook v6）**：新增「压缩中」「等你回答」两个状态；全部工具都显示在做什么（Grep / Glob / MCP / Skill…）；子代理并行数；API 错误（限流 / 计费 / 过载等）用 StopFailure 直接给出原因；普通工具失败不再误报出错，Esc 打断立即回空闲
@@ -181,7 +181,8 @@ NOTCH_SNAPSHOT_DIR=/tmp/notch-shots swift test --filter SnapshotTests
 - Claude Code hooks → 每会话本地 JSON → Swift 轮询聚合
 - Network.framework 本地 HTTP 服务承接 PermissionRequest 双向 hook（挂起连接等用户决定；AskUserQuestion 经 updatedInput.answers 回传答案）
 - statusline 透明桥接（保留原命令输出）读取官方上下文百分比与 5h / 7d 额度；无 statusline 数据时解析 `claude -p "/usage"` 兜底
-- Translation.framework（离线系统翻译）、Vision（截图 OCR）、DictionaryServices（词典）、AVSpeechSynthesizer（朗读）、Carbon 全局快捷键、AX API 读选区
+- Translation.framework（离线系统翻译）、Vision（截图 OCR）、DictionaryServices（系统词典兜底）、AVSpeechSynthesizer（朗读）、Carbon 全局快捷键、AX API 读选区
+- SQLite3 直读内置 ECDICT 子集（17k 词，MIT，`Resources/dictionary.sqlite3`）；未收录时有道 JSON 接口补全并缓存到 `~/Library/Application Support/NotchClaude/dictionary-cache.json`
 - sysctl 由 PID 查 tty / 父进程链，AppleScript 按 tty 选中终端标签页
 - Transcript JSONL 尾部解析：最后回复摘要 / API 错误识别 / 上下文用量
 - 历史会话扫描（`~/.claude/projects` JSONL 流式解析 + mtime 磁盘缓存）、ripgrep/内置全文搜索、AppleScript / CLI 多终端 resume
@@ -200,3 +201,5 @@ NOTCH_SNAPSHOT_DIR=/tmp/notch-shots swift test --filter SnapshotTests
 ## 许可
 
 MIT
+
+内置离线词典数据派生自 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT License），只分发清洗后的常用词子集，授权原文见 `Resources/ECDICT-LICENSE.txt`。

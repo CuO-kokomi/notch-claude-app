@@ -41,9 +41,9 @@ struct TranslationView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .modifier(LanguagePackDownloader(pair: downloadPair) { error in
+        .modifier(LanguagePackDownloader(pair: downloadPair) { error, translated in
             downloadPair = nil
-            provider.languagePackFinished(error: error)
+            provider.languagePackFinished(error: error, translated: translated)
         })
         .onChange(of: provider.downloadRequest) { request in
             if let request { downloadPair = request }
@@ -231,7 +231,7 @@ struct TranslationView: View {
         if provider.isTranslating && provider.result.isEmpty {
             ProgressView().controlSize(.small)
         }
-        if !provider.result.isEmpty {
+        if !provider.result.isEmpty && !provider.resultFromDictionary {
             resultText(provider.result, label: provider.refined.isEmpty && !provider.isRefining ? nil : "系统翻译",
                        dimmed: !provider.refined.isEmpty)
         }
@@ -265,16 +265,7 @@ struct TranslationView: View {
             }
         }
         if let entry = provider.dictionaryEntry {
-            VStack(alignment: .leading, spacing: 3) {
-                Label("词典", systemImage: "book.closed.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.5))
-                Text(entry)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .textSelection(.enabled)
-                    .lineLimit(6)
-            }
+            dictionaryBlock(entry)
         }
         if !provider.hasResult && !provider.isTranslating && !provider.isRefining && provider.errorText == nil {
             Text("译文会显示在这里，点击译文即可复制")
@@ -303,11 +294,88 @@ struct TranslationView: View {
         }
     }
 
+    // MARK: - 词典
+
+    private func dictionaryBlock(_ entry: DictionaryEntry) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Label("词典", systemImage: "book.closed.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.5))
+                if entry.online {
+                    Text("在线")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(translateTint.opacity(0.9))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(translateTint.opacity(0.14)))
+                }
+                Spacer()
+                Button(action: { Speaker.shared.speak(entry.word, language: .en) }) {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("朗读单词")
+            }
+            HStack(spacing: 6) {
+                Text(entry.word)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .textSelection(.enabled)
+                if !entry.phonetic.isEmpty {
+                    Text(entry.phonetic)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .textSelection(.enabled)
+                }
+                if !entry.pos.isEmpty {
+                    Text(entry.pos)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(translateTint.opacity(0.9))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(translateTint.opacity(0.14)))
+                }
+            }
+            Button(action: { provider.copy(entry.definition) }) {
+                Text(entry.definition)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击复制释义")
+            if !entry.derivatives.isEmpty {
+                Text(derivativeLine(entry.derivatives))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.06)))
+    }
+
+    private func derivativeLine(_ list: [DictionaryDerivative]) -> String {
+        "同根派生：" + list.map { "\($0.word) \($0.pos) \($0.def)" }.joined(separator: " · ")
+    }
+
     private var resultActions: some View {
         HStack(spacing: 6) {
             let best = provider.refined.isEmpty ? provider.result : provider.refined
             smallButton("speaker.wave.2.fill", id: "speakResult", disabled: best.isEmpty) {
-                Speaker.shared.speak(best, language: provider.effectiveTarget)
+                // 词典结果是中文释义，朗读按钮念单词；普通译文念译文。
+                if provider.resultFromDictionary, let word = provider.dictionaryEntry?.word {
+                    Speaker.shared.speak(word, language: .en)
+                } else {
+                    Speaker.shared.speak(best, language: provider.effectiveTarget)
+                }
             }
             smallButton("doc.on.doc.fill", id: "copy", disabled: best.isEmpty) {
                 provider.copy(best)
@@ -541,11 +609,12 @@ struct TranslationView: View {
 struct LanguagePair: Equatable {
     let source: TranslateLanguage
     let target: TranslateLanguage
+    var text: String? = nil
 }
 
 private struct LanguagePackDownloader: ViewModifier {
     let pair: LanguagePair?
-    let onDone: (Error?) -> Void
+    let onDone: (Error?, String?) -> Void
 
     func body(content: Content) -> some View {
         #if canImport(Translation)
@@ -564,22 +633,27 @@ private struct LanguagePackDownloader: ViewModifier {
 @available(macOS 15.0, *)
 private struct DownloaderImpl: ViewModifier {
     let pair: LanguagePair?
-    let onDone: (Error?) -> Void
+    let onDone: (Error?, String?) -> Void
     @State private var configuration: TranslationSession.Configuration?
+    @State private var pendingText: String?
 
     func body(content: Content) -> some View {
         content
             .translationTask(configuration) { session in
                 var failure: Error?
+                var translated: String?
                 do {
                     try await session.prepareTranslation()
+                    if let text = pendingText { translated = try await session.translate(text).targetText }
                 } catch {
                     failure = error
                 }
                 let result = failure
-                await MainActor.run { onDone(result) }
+                let output = translated
+                await MainActor.run { onDone(result, output) }
             }
             .onChange(of: pair) { newPair in
+                pendingText = newPair?.text
                 configuration = newPair.map {
                     TranslationSession.Configuration(
                         source: Locale.Language(identifier: $0.source.rawValue),

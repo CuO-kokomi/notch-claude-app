@@ -535,15 +535,23 @@ enum DictionaryLookup {
         }
     }
 
+    /// 同步查词：离线词典 → 在线缓存 → 系统词典。用来在输入 / 打开历史时立刻出内容；
+    /// 需要在线补全时由 TranslationProvider 调 OnlineDictionary.lookup。
+    static func entry(_ word: String) -> DictionaryEntry? {
+        if let local = LocalDictionary.lookup(word) { return local }
+        if let cached = OnlineDictionary.cached(word) { return cached }
+        return systemEntry(word)
+    }
+
     // macOS 内置词典（用户在「词典」App 里启用的那些，中文系统通常含牛津英汉）。
-    static func define(_ word: String) -> String? {
+    static func systemEntry(_ word: String) -> DictionaryEntry? {
         let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
         let range = CFRange(location: 0, length: (trimmed as NSString).length)
         guard let definition = DCSCopyTextDefinition(nil, trimmed as CFString, range)?.takeRetainedValue() else {
             return nil
         }
         let text = (definition as String).trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
+        return text.isEmpty ? nil : DictionaryEntry(word: trimmed, definition: text)
     }
 }
 

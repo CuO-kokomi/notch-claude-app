@@ -21,6 +21,7 @@ struct NotchPanelView: View {
     @State private var peekRetractTask: DispatchWorkItem?
     // 无刘海屏（外接显示器等）主行不被遮挡，探出行只保留「始终允许」按钮，不再重复文字。
     @State private var screenHasNotch = true
+    @State private var currentScreenWidth: CGFloat = NSScreen.main?.frame.width ?? 1440
     @State private var isHovering = false
     @StateObject private var widgetEnv = WidgetEnvironment()
     @StateObject private var widgetConfig = WidgetConfigurationManager()
@@ -41,8 +42,32 @@ struct NotchPanelView: View {
     let hoverInside: AnyPublisher<Bool, Never>
     // 面板所在屏幕是否有物理刘海，由控制器按屏幕安全区判定。
     let hasNotch: AnyPublisher<Bool, Never>
+    // 面板所在屏幕宽度，用于计算各模式岛体宽度（与控制器 NotchLayout 共用一套公式）。
+    let screenWidth: AnyPublisher<CGFloat, Never>
     // 回传探出行数给控制器算交互区域（纯数据，控制器不得借此 setFrame）。
     let onPeekChanged: (Int) -> Void
+
+    private var expandedMode: NotchExpandedMode {
+        if isAddMode { return .add }
+        if isSessionMode { return .session }
+        if isTranslateMode { return .translate }
+        if isQuestionMode { return .question }
+        return .normal
+    }
+
+    private var expandedIslandSize: CGSize {
+        NotchLayout.expandedSize(
+            mode: expandedMode,
+            widgetCount: widgetConfig.widgetCount,
+            screenWidth: currentScreenWidth
+        )
+    }
+
+    private var islandTargetSize: CGSize {
+        isExpanded
+            ? expandedIslandSize
+            : CGSize(width: NotchLayout.collapsedWidth, height: collapsedVisibleHeight)
+    }
 
     private var usesSquareTopCorners: Bool {
         flushToTop && !isExpanded
@@ -53,112 +78,106 @@ struct NotchPanelView: View {
     }
 
     var body: some View {
-        // 窗口常驻最大尺寸，岛体是其中一块顶部居中的形变容器：
-        // 收起 260×(42+探出)、展开充满窗口，同一个视图身份 + 同一条弹簧驱动整个 morph，
-        // 才能做出原生灵动岛那种连续橡皮感（窗口在交互期间绝不 setFrame）。
-        GeometryReader { geo in
-            // 展开目标 = 窗口减去回弹余量（与 NotchPanelController.overshootMargin* 一致），
-            // 弹簧过冲时岛体仍在窗口内，不会被边界切平。
-            island
-                .frame(
-                    width: isExpanded ? geo.size.width - NotchPanelController.overshootMarginH * 2 : 260,
-                    height: isExpanded ? geo.size.height - NotchPanelController.overshootMarginB : collapsedVisibleHeight
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }
-        .onReceive(widgetEnv.claudeStatus.events) { event in
-            handleClaudeEvent(event)
-        }
-        .onReceive(hoverInside) { inside in
-            isHovering = inside
-            if inside {
-                // 收起态显示权限审批按钮时不展开（保留收起态的 ✓/✗ 直接操作）。
-                if isExpanded || widgetEnv.permissions.pending.isEmpty { expand() }
-            } else {
-                scheduleCollapse()
+        // 窗口常驻最大包络尺寸，岛体是其中一块顶部居中的形变容器：
+        // 收起 260×(42+探出)、普通展开 188 高、翻译 760×260、会话管理 860×340，
+        // 同一个视图身份 + 纯 SwiftUI 弹簧驱动所有宽高形变，交互期间窗口绝不 setFrame。
+        island
+            .frame(width: islandTargetSize.width, height: islandTargetSize.height)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .onReceive(widgetEnv.claudeStatus.events) { event in
+                handleClaudeEvent(event)
             }
-        }
-        .onChange(of: isExpanded) { expanded in
-            widgetEnv.usage.setPanelExpanded(expanded)
-        }
-        .onChange(of: widgetConfig.widgetCount) { newCount in
-            onWidgetCountChanged(newCount)
-        }
-        .onChange(of: isAddMode) { newValue in
-            onAddModeChanged(newValue)
-        }
-        .onChange(of: isSessionMode) { newValue in
-            onSessionModeChanged(newValue)
-        }
-        .onChange(of: isQuestionMode) { newValue in
-            onQuestionModeChanged(newValue)
-        }
-        .onChange(of: isTranslateMode) { newValue in
-            onTranslateModeChanged(newValue)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .notchOpenTranslator)) { note in
-            openTranslator(focusInput: note.userInfo?["focusInput"] as? Bool ?? false)
-        }
-        // 新题到达时正展开着就直接切过去；题目被答完 / 在终端处理掉就退出提问模式。
-        .onChange(of: widgetEnv.permissions.pendingQuestions.first?.id) { id in
-            if id != nil {
-                if isExpanded && !isAddMode && !isSessionMode && !isTranslateMode { isQuestionMode = true }
-            } else if isQuestionMode {
-                if isExpanded {
-                    collapseAfterAction()
+            .onReceive(hoverInside) { inside in
+                isHovering = inside
+                if inside {
+                    // 收起态显示权限审批按钮时不展开（保留收起态的 ✓/✗ 直接操作）。
+                    if isExpanded || widgetEnv.permissions.pending.isEmpty { expand() }
                 } else {
-                    isQuestionMode = false
+                    scheduleCollapse()
                 }
             }
-        }
-        // 会话小组件的「管理全部」按钮：切到会话管理模式（与加号模式互斥）。
-        .onReceive(NotificationCenter.default.publisher(for: .notchOpenSessionManager)) { _ in
-            guard isExpanded else { return }
-            isAddMode = false
-            isSessionMode = true
-        }
-        // 会话已在终端打开：面板收起，不用再手动点 ✗。
-        .onReceive(NotificationCenter.default.publisher(for: .notchCollapseRequested)) { _ in
-            collapseAfterAction()
-        }
-        .onReceive(hasNotch) { screenHasNotch = $0 }
-        // 贴顶模式：状态/工具/目标文字变化时探出一行提醒（耗时秒数跳动不触发）。
-        .onChange(of: peekTriggerKey) { _ in
-            triggerPeek()
-        }
-        // 待审批期间持续探出不收回，处理完短暂显示后收回。
-        .onChange(of: widgetEnv.permissions.pending.count) { count in
-            guard flushToTop, !peekDisabled else { return }
-            if count > 0 {
-                setPeek(true, autoRetract: false)
-            } else if isPeeking {
-                schedulePeekRetract(after: 1.2)
+            .onChange(of: isExpanded) { expanded in
+                widgetEnv.usage.setPanelExpanded(expanded)
             }
-        }
-        .onChange(of: peekLineCount) { lines in
-            onPeekChanged(lines)
-        }
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                widgetEnv.warmUp()
+            .onChange(of: widgetConfig.widgetCount) { newCount in
+                onWidgetCountChanged(newCount)
             }
-        }
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: peekLineCount)
-        // 不对称弹簧：展开带一点回弹（原生岛的橡皮感来源），收起干脆利落。
-        .animation(expandAnimation, value: isExpanded)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: flushToTop)
+            .onChange(of: isAddMode) { newValue in
+                onAddModeChanged(newValue)
+            }
+            .onChange(of: isSessionMode) { newValue in
+                onSessionModeChanged(newValue)
+            }
+            .onChange(of: isQuestionMode) { newValue in
+                onQuestionModeChanged(newValue)
+            }
+            .onChange(of: isTranslateMode) { newValue in
+                onTranslateModeChanged(newValue)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .notchOpenTranslator)) { note in
+                openTranslator(focusInput: note.userInfo?["focusInput"] as? Bool ?? false)
+            }
+            // 新题到达时正展开着就直接切过去；题目被答完 / 在终端处理掉就退出提问模式。
+            .onChange(of: widgetEnv.permissions.pendingQuestions.first?.id) { id in
+                if id != nil {
+                    if isExpanded && !isAddMode && !isSessionMode && !isTranslateMode { isQuestionMode = true }
+                } else if isQuestionMode {
+                    if isExpanded {
+                        collapseAfterAction()
+                    } else {
+                        isQuestionMode = false
+                    }
+                }
+            }
+            // 会话小组件的「管理全部」按钮：切到会话管理模式（与加号模式互斥）。
+            .onReceive(NotificationCenter.default.publisher(for: .notchOpenSessionManager)) { _ in
+                guard isExpanded else { return }
+                isAddMode = false
+                isSessionMode = true
+            }
+            // 会话已在终端打开：面板收起，不用再手动点 ✗。
+            .onReceive(NotificationCenter.default.publisher(for: .notchCollapseRequested)) { _ in
+                collapseAfterAction()
+            }
+            .onReceive(hasNotch) { screenHasNotch = $0 }
+            .onReceive(screenWidth) { currentScreenWidth = $0 }
+            // 贴顶模式：状态/工具/目标文字变化时探出一行提醒（耗时秒数跳动不触发）。
+            .onChange(of: peekTriggerKey) { _ in
+                triggerPeek()
+            }
+            // 待审批期间持续探出不收回，处理完短暂显示后收回。
+            .onChange(of: widgetEnv.permissions.pending.count) { count in
+                guard flushToTop, !peekDisabled else { return }
+                if count > 0 {
+                    setPeek(true, autoRetract: false)
+                } else if isPeeking {
+                    schedulePeekRetract(after: 1.2)
+                }
+            }
+            .onChange(of: peekLineCount) { lines in
+                onPeekChanged(lines)
+            }
+            .onAppear {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    widgetEnv.warmUp()
+                }
+            }
+            // 统一由 islandTargetSize 驱动所有尺寸过渡：展开带回弹、模式切换平滑拉伸、收起干脆利落。
+            .animation(expandAnimation, value: islandTargetSize)
+            .animation(expandAnimation, value: isExpanded)
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: flushToTop)
     }
 
     private var expandAnimation: Animation {
-        if reduceMotion { return .easeInOut(duration: 0.25) }
+        if reduceMotion { return .easeInOut(duration: 0.24) }
         return isExpanded
-            ? .spring(response: 0.42, dampingFraction: 0.72)
+            ? .spring(response: 0.40, dampingFraction: 0.76)
             : .spring(response: 0.32, dampingFraction: 0.85)
     }
 
     // 与旧窗口尺寸一致：主行 42 + 探出行各 26。
     private var collapsedVisibleHeight: CGFloat {
-        42 + CGFloat(peekLineCount) * 26
+        NotchLayout.collapsedBaseHeight + CGFloat(peekLineCount) * NotchLayout.peekLineHeight
     }
 
     private var island: some View {
@@ -464,17 +483,21 @@ struct NotchPanelView: View {
                 // 顶部对齐：可添加项多时网格会变高，居中会把表头（打勾按钮）顶出可点区域。
                 WidgetAddView(config: widgetConfig, isAddMode: $isAddMode)
                     .frame(maxHeight: .infinity, alignment: .top)
+                    .transition(modeContentTransition)
             } else if isSessionMode {
                 SessionManagerView(provider: widgetEnv.sessionHistory, isSessionMode: $isSessionMode)
                     .frame(maxHeight: .infinity, alignment: .top)
+                    .transition(modeContentTransition)
             } else if isTranslateMode {
                 TranslationView(
                     provider: widgetEnv.translator,
                     focusInputOnAppear: translateFocusInput,
                     onClose: collapseAfterAction
                 )
+                .transition(modeContentTransition)
             } else if isQuestionMode, let request = widgetEnv.permissions.pendingQuestions.first {
                 questionView(request)
+                    .transition(modeContentTransition)
             } else {
                 WidgetDragContainer(
                     config: widgetConfig,
@@ -484,6 +507,7 @@ struct NotchPanelView: View {
                 )
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+                .transition(modeContentTransition)
             }
 
             if !isAddMode && !isSessionMode && !isQuestionMode && !isTranslateMode {
@@ -515,34 +539,29 @@ struct NotchPanelView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 8)
                 }
+                .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.18), value: expandedMode)
     }
 
-    // 快捷键可能在面板收起、鼠标远在别处时触发：直接切模式并展开，不等悬停。
+    // 展开态内切模式（普通 ↔ 会话管理 ↔ 翻译）的内容交叉淡化，配合外层宽高弹簧同步过渡。
+    private var modeContentTransition: AnyTransition {
+        .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.05)),
+            removal: .opacity.animation(.easeOut(duration: 0.10))
+        )
+    }
+
+    // 快捷键可能在面板收起、鼠标远在别处时触发：窗口已常驻最大包络，直接切模式并同步弹簧展开。
     private func openTranslator(focusInput: Bool) {
         collapseTask?.cancel()
         translateFocusInput = focusInput
-        let wasWide = isSessionMode || isQuestionMode || isTranslateMode
         isAddMode = false
         isSessionMode = false
         isQuestionMode = false
         isTranslateMode = true
-        if isExpanded || wasWide {
-            expand()
-        } else {
-            expandAfterWidening(requireHover: false)
-        }
-    }
-
-    // 进入宽模式会让控制器改窗口宽度（setFrame）：先在收起态改完，稍后再展开，
-    // 绝不让 setFrame 和展开弹簧同帧（NSHostingView 约束重入会直接闪退）。
-    private func expandAfterWidening(requireHover: Bool) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            // 悬停触发的：这 50ms 里鼠标已经移走就不展开了。
-            guard !requireHover || isHovering else { return }
-            expandNow()
-        }
+        expandNow()
     }
 
     private func questionView(_ request: QuestionRequest) -> some View {
@@ -579,8 +598,6 @@ struct NotchPanelView: View {
         if !isAddMode && !isSessionMode && !isTranslateMode && !isQuestionMode
             && !widgetEnv.permissions.pendingQuestions.isEmpty {
             isQuestionMode = true
-            expandAfterWidening(requireHover: true)
-            return
         }
         expandNow()
     }

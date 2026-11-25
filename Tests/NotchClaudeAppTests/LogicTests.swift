@@ -183,6 +183,54 @@ final class TranslationLogicTests: XCTestCase {
         XCTAssertFalse(DictionaryLookup.isSingleWord(""))
     }
 
+    // 内置 ECDICT 子集：查词要带音标、词性、中文释义。
+    func testBundledDictionaryReturnsStructuredEntry() throws {
+        XCTAssertTrue(LocalDictionary.hasDatabase(), "Resources/dictionary.sqlite3 没有打包/找到")
+        let entry = try XCTUnwrap(LocalDictionary.lookup("compromise"))
+        XCTAssertEqual(entry.pos, "n./v.")
+        XCTAssertTrue(entry.phonetic.contains("ˈ"))
+        XCTAssertTrue(entry.definition.contains("妥协"))
+    }
+
+    func testBundledDictionaryKnowsDerivatives() throws {
+        let entry = try XCTUnwrap(LocalDictionary.lookup("considerate"))
+        XCTAssertEqual(entry.derivatives.first?.word, "consider")
+        XCTAssertEqual(entry.derivatives.first?.pos, "v.")
+    }
+
+    // 词形还原：enacted → enact、compromising → compromise、makes → make。
+    func testBundledDictionaryRestoresInflections() throws {
+        XCTAssertEqual(try XCTUnwrap(LocalDictionary.lookup("enacted")).word, "enact")
+        XCTAssertEqual(try XCTUnwrap(LocalDictionary.lookup("compromising")).word, "compromise")
+        XCTAssertEqual(try XCTUnwrap(LocalDictionary.lookup("makes")).word, "make")
+        XCTAssertEqual(LocalDictionary.candidateLemmas("happily").contains("happy"), true)
+    }
+
+    func testBundledDictionaryMissesUnknownWords() {
+        XCTAssertNil(LocalDictionary.lookup("zzzqqqx"))
+        XCTAssertNil(LocalDictionary.lookup(""))
+    }
+
+    // 面板尺寸与常驻窗口包络：任意模式（含翻译 / 会话管理）的岛体必须完全落在窗口加回弹余量以内。
+    func testNotchLayoutEnvelopeCoversAllModes() {
+        let screenWidth: CGFloat = 1512
+        for count in 2...8 {
+            let win = NotchLayout.windowSize(widgetCount: count, screenWidth: screenWidth)
+            let maxInnerW = win.width - NotchLayout.overshootMarginH * 2
+            let maxInnerH = win.height - NotchLayout.overshootMarginB
+            for mode in [NotchExpandedMode.normal, .add, .question, .translate, .session] {
+                let island = NotchLayout.expandedSize(mode: mode, widgetCount: count, screenWidth: screenWidth)
+                XCTAssertLessThanOrEqual(island.width, maxInnerW)
+                XCTAssertLessThanOrEqual(island.height, maxInnerH)
+            }
+        }
+        // 翻译更紧凑、会话管理留更多列表高度。
+        let translate = NotchLayout.expandedSize(mode: .translate, widgetCount: 4, screenWidth: screenWidth)
+        let session = NotchLayout.expandedSize(mode: .session, widgetCount: 4, screenWidth: screenWidth)
+        XCTAssertEqual(translate, CGSize(width: 760, height: 260))
+        XCTAssertEqual(session, CGSize(width: 860, height: 340))
+    }
+
     // claude -p 会注入环境上下文：即使模型带出来了也要剥掉。
     func testCleanStripsInjectedContext() {
         let raw = "<system-reminder>\n用户邮箱 a@b.c\n</system-reminder>\n\n上下文快满了。"

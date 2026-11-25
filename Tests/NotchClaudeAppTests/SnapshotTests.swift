@@ -16,8 +16,10 @@ final class SnapshotTests: XCTestCase {
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
     }
 
-    // 与展开态岛体一致：5 格宽 890 × 188，组件卡片约 158 × 168。
+    // 与展开态岛体一致：提问 890×188、翻译 760×260、会话管理 860×340，组件卡片约 158×168。
     private let wide = CGSize(width: 890, height: 188)
+    private let translateSize = CGSize(width: NotchLayout.translateWidth, height: NotchLayout.translateHeight)
+    private let sessionSize = CGSize(width: NotchLayout.sessionWidth, height: NotchLayout.sessionHeight)
     private let card = CGSize(width: 160, height: 168)
 
     func testQuestionThreeOptions() throws {
@@ -94,6 +96,31 @@ final class SnapshotTests: XCTestCase {
         provider.load(TranslationRecord(source: "serendipity", result: "意外发现", refined: nil,
                                         sourceLanguage: .en, targetLanguage: .zhHans))
         try render(TranslationView(provider: provider, focusInputOnAppear: false, onClose: {}), size: wide, name: "translate-word")
+    }
+
+    // 离线词典命中：结构化释义（音标 / 词性 / 派生），译文区不重复（760×260 比例）。
+    func testTranslationDictionaryHit() throws {
+        let provider = TranslationProvider()
+        provider.translate("compromise")
+        try render(TranslationView(provider: provider, focusInputOnAppear: false, onClose: {}), size: translateSize, name: "translate-dict-hit")
+    }
+
+    // 调优后的翻译空间（760×260）。
+    func testTranslationViewTall() throws {
+        let provider = TranslationProvider()
+        provider.load(TranslationRecord(
+            source: "The context window is almost full; consider running /compact before continuing.",
+            result: "上下文窗口几乎已满；请考虑在继续之前运行 /compact。",
+            refined: "上下文快满了，继续之前建议先跑一下 /compact。",
+            sourceLanguage: .en, targetLanguage: .zhHans
+        ))
+        try render(TranslationView(provider: provider, focusInputOnAppear: false, onClose: {}), size: translateSize, name: "translate-tall")
+    }
+
+    // 会话管理（860×340 比例）。
+    func testSessionManagerTall() throws {
+        let provider = SessionHistoryProvider()
+        try render(SessionManagerView(provider: provider, isSessionMode: .constant(true)), size: sessionSize, name: "session-manager-tall")
     }
 
     // MARK: - 渲染

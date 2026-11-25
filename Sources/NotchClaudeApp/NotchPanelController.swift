@@ -2,19 +2,86 @@ import AppKit
 import SwiftUI
 import Combine
 
-final class NotchPanelController: NSObject {
-    // 窗口常驻最大展开尺寸，多余部分透明（鼠标监视器负责点击穿透）；
-    // 收起/展开/探出全部是岛体的纯 SwiftUI 形变动画，交互期间绝不 setFrame——
-    // 窗口动画会和 NSHostingView 的约束更新互相重入直接崩溃，也无法与内容弹簧同步。
-    private let collapsedIslandWidth: CGFloat = 260
-    // 回弹余量：展开弹簧有 ~4% 过冲，窗口比岛体目标大一圈，避免过冲瞬间被窗口边界切平。
-    // 必须与 NotchPanelView 的 overshootMarginH/B 保持一致。
+// 展开态所处的面板模式，决定岛体目标尺寸。
+enum NotchExpandedMode: Equatable {
+    case normal
+    case add
+    case session
+    case question
+    case translate
+}
+
+// 面板与岛体的单一尺寸来源：控制器算常驻透明窗口与点击穿透矩形，视图算岛体形变目标，两边严丝合缝。
+enum NotchLayout {
+    static let collapsedWidth: CGFloat = 260
+    static let collapsedBaseHeight: CGFloat = 42
+    static let peekLineHeight: CGFloat = 26
+    // 回弹余量：展开与模式切换弹簧带轻微过冲，窗口比岛体大一圈避免边界切平。
     static let overshootMarginH: CGFloat = 24
     static let overshootMarginB: CGFloat = 16
-    private var expandedSize: NSSize {
-        NSSize(width: expandedWidth + Self.overshootMarginH * 2, height: 188 + Self.overshootMarginB)
+
+    static let widgetUnitWidth: CGFloat = 170
+    static let horizontalPadding: CGFloat = 40
+
+    // 各模式尺寸：按内容密度各自定比例，不再把不同模式硬绑成同一个方框。
+    // - 普通组件 / 提问 / 组件管理：188 高，保持修长的灵动岛横向条比例
+    // - 翻译：760 × 260（比 890×320 更收敛紧凑，单字词典不空洞，长句也能展 6–7 行）
+    // - 会话管理：860 × 340（列表纵向多露几条，横向够放完整路径与分支）
+    static let normalHeight: CGFloat = 188
+    static let translateWidth: CGFloat = 760
+    static let translateHeight: CGFloat = 260
+    static let sessionWidth: CGFloat = 860
+    static let sessionHeight: CGFloat = 340
+    static let questionWidth: CGFloat = 890
+    static let addWidth: CGFloat = 3 * widgetUnitWidth + horizontalPadding // 550
+
+    static let maxExpandedHeight: CGFloat = max(normalHeight, translateHeight, sessionHeight)
+
+    static func clampedWidth(_ preferred: CGFloat, screenWidth: CGFloat) -> CGFloat {
+        let fitted = max(collapsedWidth, screenWidth - overshootMarginH * 2 - 16)
+        return min(preferred, fitted)
     }
-    private var expandedWidth: CGFloat = 720
+
+    // 最多 8 格（1400pt）；屏幕放不下时按屏宽收窄，卡片随之等比变窄。
+    static func widgetsWidth(count: Int, screenWidth: CGFloat) -> CGFloat {
+        let clampedCount = CGFloat(max(WidgetConfigurationManager.minWidgets,
+                                       min(WidgetConfigurationManager.maxWidgets, count)))
+        return clampedWidth(clampedCount * widgetUnitWidth + horizontalPadding, screenWidth: screenWidth)
+    }
+
+    static func expandedSize(mode: NotchExpandedMode, widgetCount: Int, screenWidth: CGFloat) -> CGSize {
+        switch mode {
+        case .normal:
+            return CGSize(width: widgetsWidth(count: widgetCount, screenWidth: screenWidth), height: normalHeight)
+        case .add:
+            return CGSize(width: clampedWidth(addWidth, screenWidth: screenWidth), height: normalHeight)
+        case .question:
+            return CGSize(width: clampedWidth(questionWidth, screenWidth: screenWidth), height: normalHeight)
+        case .translate:
+            return CGSize(width: clampedWidth(translateWidth, screenWidth: screenWidth), height: translateHeight)
+        case .session:
+            return CGSize(width: clampedWidth(sessionWidth, screenWidth: screenWidth), height: sessionHeight)
+        }
+    }
+
+    // 窗口常驻「所有模式与当前组件数的最大包络 + 回弹余量」：
+    // 切换模式（188 ↔ 260 ↔ 340 / 宽度变化）全程在窗口内纯 SwiftUI 弹簧形变，绝不触发 setFrame。
+    static func windowSize(widgetCount: Int, screenWidth: CGFloat) -> NSSize {
+        let maxModeWidth = clampedWidth(max(questionWidth, sessionWidth, translateWidth), screenWidth: screenWidth)
+        let width = max(widgetsWidth(count: widgetCount, screenWidth: screenWidth), maxModeWidth)
+        return NSSize(width: width + overshootMarginH * 2, height: maxExpandedHeight + overshootMarginB)
+    }
+}
+
+final class NotchPanelController: NSObject {
+    // 窗口常驻最大包络尺寸，多余部分透明（鼠标监视器按当前可见岛体矩形精确点击穿透）；
+    // 收起/展开/探出/模式切高度全部是岛体的纯 SwiftUI 弹簧形变，交互期间绝不 setFrame——
+    // 既拿到丝滑弹性过渡，也彻底杜绝 NSHostingView 约束重入崩溃。
+    static let overshootMarginH: CGFloat = NotchLayout.overshootMarginH
+    static let overshootMarginB: CGFloat = NotchLayout.overshootMarginB
+
+    private var widgetCount: Int
+    private var currentScreenWidth: CGFloat
     private var isInAddMode = false
     private var isInSessionMode = false
     private var isInQuestionMode = false
@@ -26,22 +93,43 @@ final class NotchPanelController: NSObject {
         UserDefaults.standard.bool(forKey: "flushToTop")
     }
 
-    private static let widgetUnitWidth: CGFloat = 170
-    private static let horizontalPadding: CGFloat = 40
-
     // 收起态可见岛体高度（42 + 探出行×26），由视图回传；窗口其余部分是透明死区。
-    private var visibleCollapsedHeight: CGFloat = 42
+    private var visibleCollapsedHeight: CGFloat = NotchLayout.collapsedBaseHeight
     private var mouseMonitors: [Any] = []
     // 鼠标是否落在当前可见岛体矩形内——驱动展开/收起。比 SwiftUI onHover 精确，
     // 死区（透明窗口的展开区范围）永远判 false，不会误展开。
     private let hoverInside = CurrentValueSubject<Bool, Never>(false)
     // 面板所在屏幕是否有物理刘海：没有刘海时主行文字本身可见，探出行会和它重复。
     private let screenHasNotch = CurrentValueSubject<Bool, Never>(true)
+    private let screenWidthSubject: CurrentValueSubject<CGFloat, Never>
+
+    private var currentExpandedMode: NotchExpandedMode {
+        if isInAddMode { return .add }
+        if isInSessionMode { return .session }
+        if isInTranslateMode { return .translate }
+        if isInQuestionMode { return .question }
+        return .normal
+    }
+
+    private var activeExpandedSize: CGSize {
+        NotchLayout.expandedSize(
+            mode: currentExpandedMode,
+            widgetCount: widgetCount,
+            screenWidth: currentScreenWidth
+        )
+    }
+
+    private var windowSize: NSSize {
+        NotchLayout.windowSize(widgetCount: widgetCount, screenWidth: currentScreenWidth)
+    }
 
     override init() {
+        let initialScreen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+            ?? NSScreen.main ?? NSScreen.screens[0]
+        self.widgetCount = UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.count ?? 4
+        self.currentScreenWidth = initialScreen.frame.width
+        self.screenWidthSubject = CurrentValueSubject(initialScreen.frame.width)
         super.init()
-        let widgetCount = UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.count ?? 4
-        expandedWidth = Self.calculateWidth(for: widgetCount, screenWidth: screenForPanel().frame.width)
         rootView = NotchPanelView(
             onExpandedChanged: { [weak self] isExpanded in
                 self?.resize(expanded: isExpanded)
@@ -57,18 +145,19 @@ final class NotchPanelController: NSObject {
             },
             onQuestionModeChanged: { [weak self] inQuestionMode in
                 self?.isInQuestionMode = inQuestionMode
-                self?.applyModeWidth()
+                self?.updateMouseIgnoring()
             },
             onTranslateModeChanged: { [weak self] inTranslateMode in
                 self?.isInTranslateMode = inTranslateMode
-                self?.applyModeWidth()
+                self?.updateMouseIgnoring()
                 self?.updateKeyFocus()
             },
             hoverInside: hoverInside.eraseToAnyPublisher(),
             hasNotch: screenHasNotch.eraseToAnyPublisher(),
+            screenWidth: screenWidthSubject.eraseToAnyPublisher(),
             onPeekChanged: { [weak self] lines in
                 // 仅更新交互区域高度，绝不在这里 setFrame。
-                self?.visibleCollapsedHeight = 42 + CGFloat(lines) * 26
+                self?.visibleCollapsedHeight = NotchLayout.collapsedBaseHeight + CGFloat(lines) * NotchLayout.peekLineHeight
                 self?.updateMouseIgnoring()
             }
         )
@@ -83,13 +172,13 @@ final class NotchPanelController: NSObject {
     }
 
     func show() {
-        position(size: expandedSize)
+        positionWindow()
         panel.orderFrontRegardless()
     }
 
     private func createPanel() {
         panel = KeyablePanel(
-            contentRect: NSRect(origin: .zero, size: expandedSize),
+            contentRect: NSRect(origin: .zero, size: windowSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -230,7 +319,7 @@ final class NotchPanelController: NSObject {
 
     @objc private func toggleFlushToTop() {
         UserDefaults.standard.set(!flushToTop, forKey: "flushToTop")
-        position(size: expandedSize)
+        positionWindow()
         (panel.contentView as? NotchHostingView)?.menu = contextMenu()
     }
 
@@ -379,16 +468,17 @@ final class NotchPanelController: NSObject {
     }
 
     private func resize(expanded: Bool) {
-        // 窗口不动，只记录状态供鼠标交互区域计算；形变动画全在 SwiftUI 内部。
+        // 窗口不动，只记录状态供鼠标交互区域与焦点计算；形变动画全在 SwiftUI 内部。
         guard expanded != isExpanded else { return }
         isExpanded = expanded
         updateMouseIgnoring()
+        updateKeyFocus()
     }
 
     // MARK: - 透明死区点击穿透
 
-    // 窗口常驻最大尺寸，岛体以外的透明区会吞掉点击（macOS 不会自动按像素透明度穿透）。
-    // 全局+本地鼠标监视：鼠标不在可见岛体上时让整个窗口忽略鼠标事件。
+    // 窗口常驻最大包络尺寸，岛体以外的透明区会吞掉点击（macOS 不会自动按像素透明度穿透）。
+    // 全局+本地鼠标监视：鼠标不在当前可见岛体上时让整个窗口忽略鼠标事件。
     private func installMouseMonitors() {
         let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved], handler: { [weak self] _ in
             self?.updateMouseIgnoring()
@@ -407,23 +497,16 @@ final class NotchPanelController: NSObject {
 
     private func updateMouseIgnoring() {
         let frame = panel.frame
-        // 展开态岛体 = 窗口减去回弹余量；收起态是顶部居中的 260 宽条（高度含探出行）。
-        let interactive: NSRect
-        if isExpanded {
-            interactive = NSRect(
-                x: frame.minX + Self.overshootMarginH,
-                y: frame.minY + Self.overshootMarginB,
-                width: frame.width - Self.overshootMarginH * 2,
-                height: frame.height - Self.overshootMarginB
-            )
-        } else {
-            interactive = NSRect(
-                x: frame.midX - collapsedIslandWidth / 2,
-                y: frame.maxY - visibleCollapsedHeight,
-                width: collapsedIslandWidth,
-                height: visibleCollapsedHeight
-            )
-        }
+        // 岛体始终顶部居中，按当前展开模式或收起态的精确尺寸算点击穿透矩形。
+        let activeSize = isExpanded
+            ? activeExpandedSize
+            : CGSize(width: NotchLayout.collapsedWidth, height: visibleCollapsedHeight)
+        let interactive = NSRect(
+            x: frame.midX - activeSize.width / 2,
+            y: frame.maxY - activeSize.height,
+            width: activeSize.width,
+            height: activeSize.height
+        )
         let inside = interactive.contains(NSEvent.mouseLocation)
         if panel.ignoresMouseEvents == inside {
             panel.ignoresMouseEvents = !inside
@@ -434,17 +517,22 @@ final class NotchPanelController: NSObject {
         }
     }
 
-    private func position(size: NSSize) {
-        panel.setFrame(frameFor(size: size), display: true)
+    private func positionWindow() {
+        let screen = screenForPanel()
+        currentScreenWidth = screen.frame.width
+        if screenWidthSubject.value != currentScreenWidth {
+            screenWidthSubject.send(currentScreenWidth)
+        }
+        panel.setFrame(frameFor(size: windowSize, on: screen), display: true, animate: false)
         // 刘海屏的顶部安全区 > 0；外接显示器 / 无刘海机型为 0。
-        let hasNotch = screenForPanel().safeAreaInsets.top > 0
+        let hasNotch = screen.safeAreaInsets.top > 0
         if screenHasNotch.value != hasNotch {
             screenHasNotch.send(hasNotch)
         }
+        updateMouseIgnoring()
     }
 
-    private func frameFor(size: NSSize) -> NSRect {
-        let screen = screenForPanel()
+    private func frameFor(size: NSSize, on screen: NSScreen) -> NSRect {
         let frame = screen.frame
         let x = frame.midX - size.width / 2
         let y = frame.maxY - size.height - (flushToTop ? -7 : 9)
@@ -457,50 +545,41 @@ final class NotchPanelController: NSObject {
     }
 
     @objc private func screenParametersChanged() {
-        position(size: expandedSize)
+        positionWindow()
     }
 
     private func updateExpandedWidth(for count: Int) {
-        applyModeWidth(widgetCount: count)
+        widgetCount = count
+        // 只有组件超过 5 格时窗口包络宽度才会变化；无动画即时更新包络，避免与 SwiftUI 约束重入。
+        let target = windowSize
+        if panel.frame.size != target {
+            panel.setFrame(frameFor(size: target, on: screenForPanel()), display: true, animate: false)
+        }
+        updateMouseIgnoring()
     }
 
     private func handleAddModeChange(_ inAddMode: Bool) {
         isInAddMode = inAddMode
-        applyModeWidth()
-    }
-
-    // 各模式的面板宽度：会话管理 / 提问钉 5 格（列表、选项卡片要横向空间），组件管理 3 格，平时跟组件数。
-    private func applyModeWidth(widgetCount: Int? = nil) {
-        let units: Int
-        if isInSessionMode || isInQuestionMode || isInTranslateMode {
-            units = 5
-        } else if isInAddMode {
-            units = 3
-        } else {
-            units = widgetCount ?? UserDefaults.standard.stringArray(forKey: "activeWidgetIDs")?.count ?? 4
-        }
-        let targetWidth = Self.calculateWidth(for: units, screenWidth: screenForPanel().frame.width)
-        guard targetWidth != expandedWidth else { return }
-        expandedWidth = targetWidth
-        applyExpandedWidth()
+        updateMouseIgnoring()
     }
 
     private func handleSessionModeChange(_ inSessionMode: Bool) {
         isInSessionMode = inSessionMode
-        applyModeWidth()
+        updateMouseIgnoring()
         updateKeyFocus()
     }
 
-    // 需要键盘的模式（会话搜索 / 翻译输入）期间允许面板成为 key，退出时把键盘还给原 app。
+    // 需要键盘的模式（会话搜索 / 翻译输入）且处于展开态时允许面板成为 key，收起或退出立即归还键盘。
     private func updateKeyFocus() {
         guard let keyable = panel as? KeyablePanel else { return }
-        let wantsKey = isInSessionMode || isInTranslateMode
+        let wantsKey = isExpanded && (isInSessionMode || isInTranslateMode)
         guard wantsKey != keyable.allowsKeyFocus || (wantsKey && !keyable.isKeyWindow) else { return }
         if wantsKey {
             keyable.allowsKeyFocus = true
             // 下一 runloop 再 makeKey，避开 SwiftUI onChange 派发中改窗口状态。
             DispatchQueue.main.async { [weak self] in
-                self?.panel.makeKey()
+                guard let self, self.isExpanded, (self.isInSessionMode || self.isInTranslateMode) else { return }
+                self.panel.makeKey()
             }
         } else {
             let wasKey = keyable.isKeyWindow
@@ -515,18 +594,5 @@ final class NotchPanelController: NSObject {
                 front.activate(options: [])
             }
         }
-    }
-
-    // 窗口宽度跟随最大展开宽度；收起态（不可见）瞬切，展开态保留动画。
-    private func applyExpandedWidth() {
-        let frame = frameFor(size: expandedSize)
-        panel.setFrame(frame, display: true, animate: isExpanded)
-    }
-
-    // 最多 8 格（1400pt）；屏幕放不下时按屏宽收窄，卡片随之等比变窄。
-    private static func calculateWidth(for widgetCount: Int, screenWidth: CGFloat) -> CGFloat {
-        let count = CGFloat(max(2, min(WidgetConfigurationManager.maxWidgets, widgetCount)))
-        let fitted = screenWidth - overshootMarginH * 2 - 16
-        return min(count * widgetUnitWidth + horizontalPadding, fitted)
     }
 }
