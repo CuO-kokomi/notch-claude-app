@@ -10,7 +10,7 @@ struct UsageWidget: View {
 
     var body: some View {
         WidgetCard(title: title, titleAlignment: titleAlignment) {
-            VStack(spacing: 5) {
+            VStack(spacing: 4) {
                 Group {
                     switch usage.selectedAgent {
                     case .claude:
@@ -22,9 +22,11 @@ struct UsageWidget: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
 
                 agentSwitcherBar
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -61,7 +63,7 @@ struct UsageWidget: View {
                             dimmed: !selected && !hasData
                         )
                         .frame(maxWidth: .infinity)
-                        .frame(height: 23)
+                        .frame(height: 22)
 
                         if hasData {
                             Circle()
@@ -96,7 +98,7 @@ struct UsageWidget: View {
         } else {
             // 每 30 秒重绘一次，让重置倒计时走起来（数据本身由 provider 推送）。
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                VStack(spacing: 5) {
+                VStack(spacing: 3) {
                     HStack(spacing: 6) {
                         RateRing(
                             label: "5 小时",
@@ -112,6 +114,7 @@ struct UsageWidget: View {
                         )
                     }
                     claudeContextLine
+                        .frame(height: 15)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -168,7 +171,7 @@ struct UsageWidget: View {
     private var codexContent: some View {
         if let quota = usage.codexQuota, quota.hasRates {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                VStack(spacing: 5) {
+                VStack(spacing: 3) {
                     HStack(spacing: 6) {
                         RateRing(
                             label: quota.primaryLabel,
@@ -184,6 +187,7 @@ struct UsageWidget: View {
                         )
                     }
                     codexMetaLine(quota)
+                        .frame(height: 15)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -286,7 +290,7 @@ struct UsageWidget: View {
             let poolTint = showingClaude ? AIAgentKind.claude.tint : AIAgentKind.antigravity.tint
 
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                VStack(spacing: 5) {
+                VStack(spacing: 3) {
                     HStack(spacing: 6) {
                         RateRing(
                             label: leftLabel,
@@ -302,6 +306,7 @@ struct UsageWidget: View {
                         )
                     }
                     antigravityMetaLine(quota, showingClaude: showingClaude)
+                        .frame(height: 15)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -417,32 +422,32 @@ private struct RateRing: View {
     private var percent: Double { window?.percent(now: now) ?? 0 }
 
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 1.5) {
             ZStack {
                 Circle()
-                    .stroke(.white.opacity(0.1), lineWidth: 5)
+                    .stroke(.white.opacity(0.1), lineWidth: 4.5)
                 Circle()
                     .trim(from: 0, to: percent / 100)
-                    .stroke(UsageColor.rate(percent, tint: tint), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .stroke(UsageColor.rate(percent, tint: tint), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .animation(.easeOut(duration: 0.5), value: percent)
                 Text(window == nil ? "—" : "\(Int(percent.rounded()))%")
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.white)
             }
-            .frame(width: 48, height: 48)
+            .frame(width: 44, height: 44)
             Text(label)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
                 .lineLimit(1)
-                .minimumScaleFactor(0.82)
+                .minimumScaleFactor(0.8)
             Text(window?.resetText(now: now) ?? "无数据")
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.system(size: 10, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.62))
                 .lineLimit(1)
-                .minimumScaleFactor(0.78)
+                .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity)
     }

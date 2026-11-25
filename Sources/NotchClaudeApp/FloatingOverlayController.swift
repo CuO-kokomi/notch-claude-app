@@ -112,9 +112,9 @@ enum FloatingOverlayKind: Equatable {
     }
 }
 
-// Spotlight 式屏幕居中浮窗：无边框、非激活但可接收键盘输入、可拖背景移动、点窗外或 Esc 关闭并归还键盘焦点。
+// Spotlight 式屏幕居中浮窗：无边框、非激活但可接收键盘输入、可拖动挪位置（记住位置、双击顶栏复位）、点窗外或 Esc 关闭并归还键盘焦点。
 @MainActor
-final class FloatingOverlayController {
+final class FloatingOverlayController: NSObject, NSWindowDelegate {
     private let widgetEnv: WidgetEnvironment
     private var panel: FloatingKeyPanel?
     private var currentKind: FloatingOverlayKind?
@@ -126,12 +126,16 @@ final class FloatingOverlayController {
     private var presentationID = UUID()
     // 防止点开浮窗的同一次点击事件落入点击穿透监视器造成误关。
     private var monitorInstallTask: DispatchWorkItem?
+    // 记住用户手动拖放后的窗口位置（按功能独立记忆；双击顶栏拖手可一键复位居中）。
+    private var customOrigins: [OverlayFeature: NSPoint] = [:]
+    private var isProgrammaticMove = false
 
     // 浮窗里放动态内容时的自定义视图提供者（录词页合并后通过此处注入）。
     var quickCaptureBuilder: ((@escaping () -> Void) -> AnyView)?
 
     init(widgetEnv: WidgetEnvironment) {
         self.widgetEnv = widgetEnv
+        super.init()
         collapseObserver = NotificationCenter.default.addObserver(
             forName: .notchCollapseRequested,
             object: nil,
@@ -182,26 +186,30 @@ final class FloatingOverlayController {
             hostingView = hosting
         }
 
-        let targetFrame = centeredFrame(for: size)
+        let targetFrame = resolvedFrame(for: kind, resetToCenter: fromNotchRect != nil)
         let wasVisible = panel.isVisible
 
         if let notchRect = fromNotchRect {
             // 从刘海平顺滑出落到屏幕中央：起止帧平滑插值 + 渐显，体现空间连续性。
+            customOrigins.removeValue(forKey: kind.feature)
             let startFrame = interpolatedFrame(from: notchRect, to: targetFrame, progress: 0.35)
-            panel.setFrame(startFrame, display: true, animate: false)
+            setPanelFrameProgrammatically(panel, frame: startFrame)
             panel.alphaValue = 0
             panel.orderFrontRegardless()
             DispatchQueue.main.async { [weak panel] in
                 panel?.makeKey()
             }
-            NSAnimationContext.runAnimationGroup { ctx in
+            isProgrammaticMove = true
+            NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.28
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().setFrame(targetFrame, display: true)
                 panel.animator().alphaValue = 1
-            }
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in self?.isProgrammaticMove = false }
+            })
         } else {
-            panel.setFrame(targetFrame, display: true, animate: false)
+            setPanelFrameProgrammatically(panel, frame: targetFrame)
             if !wasVisible {
                 panel.alphaValue = 0
             }
@@ -221,6 +229,34 @@ final class FloatingOverlayController {
         scheduleInstallOutsideClickMonitors()
     }
 
+    // 双击顶栏拖手或空白顶区：平滑复位到屏幕居中甜区。
+    func recenterCurrentOverlay() {
+        guard let panel, let kind = currentKind else { return }
+        customOrigins.removeValue(forKey: kind.feature)
+        let target = centeredFrame(for: kind.preferredSize)
+        isProgrammaticMove = true
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.24
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            panel.animator().setFrame(target, display: true)
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in self?.isProgrammaticMove = false }
+        })
+    }
+
+    private func setPanelFrameProgrammatically(_ panel: NSPanel, frame: NSRect) {
+        isProgrammaticMove = true
+        panel.setFrame(frame, display: true, animate: false)
+        isProgrammaticMove = false
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard !isProgrammaticMove,
+              let panel, panel.isVisible,
+              let feature = currentKind?.feature else { return }
+        customOrigins[feature] = panel.frame.origin
+    }
+
     // 从居中浮窗丝滑收回刘海：向刘海目标位置滑行缩放并淡出，与刘海展开弹簧交接。
     func transitionToNotch(targetRect: NSRect, completion: (() -> Void)? = nil) {
         removeOutsideClickMonitors()
@@ -232,6 +268,7 @@ final class FloatingOverlayController {
         currentKind = nil
         panel.makeFirstResponder(nil)
         let glideTarget = interpolatedFrame(from: panel.frame, to: targetRect, progress: 0.72)
+        isProgrammaticMove = true
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.24
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
@@ -240,6 +277,7 @@ final class FloatingOverlayController {
         }, completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
+                self.isProgrammaticMove = false
                 if self.currentKind == nil {
                     self.panel?.orderOut(nil)
                     self.panel?.alphaValue = 1
@@ -320,7 +358,12 @@ final class FloatingOverlayController {
             }
         }
         return AnyView(
-            FloatingOverlayShell(presentationID: presentationID, size: size, skipScaleBounce: skipScaleBounce) {
+            FloatingOverlayShell(
+                presentationID: presentationID,
+                size: size,
+                skipScaleBounce: skipScaleBounce,
+                onRecenter: { [weak self] in self?.recenterCurrentOverlay() }
+            ) {
                 inner
             }
         )
@@ -344,8 +387,25 @@ final class FloatingOverlayController {
         p.isOpaque = false
         p.hasShadow = true
         p.hidesOnDeactivate = false
+        p.delegate = self
         panel = p
         return p
+    }
+
+    private func resolvedFrame(for kind: FloatingOverlayKind, resetToCenter: Bool) -> NSRect {
+        let fallback = centeredFrame(for: kind.preferredSize)
+        guard !resetToCenter, let saved = customOrigins[kind.feature] else {
+            return fallback
+        }
+        // 确保记忆的位置仍在任意可见屏幕内，避免外接显示器断开后窗口丢出屏外。
+        let candidate = NSRect(origin: saved, size: fallback.size)
+        let targetScreen = NSScreen.screens.first { $0.visibleFrame.intersects(candidate) }
+            ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+            ?? NSScreen.main ?? NSScreen.screens[0]
+        let vis = targetScreen.visibleFrame
+        let clampedX = min(max(candidate.origin.x, vis.minX + 12), max(vis.minX + 12, vis.maxX - candidate.width - 12))
+        let clampedY = min(max(candidate.origin.y, vis.minY + 12), max(vis.minY + 12, vis.maxY - candidate.height - 12))
+        return NSRect(x: clampedX, y: clampedY, width: fallback.width, height: fallback.height)
     }
 
     private func centeredFrame(for size: CGSize) -> NSRect {
@@ -427,11 +487,12 @@ final class FloatingOverlayController {
     }
 }
 
-// 居中浮窗统一外框：复用灵动岛的厚/薄暗色振动玻璃与描边，带轻弹缩放入场。
+// 居中浮窗统一外框：复用灵动岛的厚/薄暗色振动玻璃与描边，支持原生拖移与双击顶栏复位居中。
 private struct FloatingOverlayShell<Content: View>: View {
     let presentationID: UUID
     let size: CGSize
     var skipScaleBounce: Bool = false
+    var onRecenter: () -> Void
     @ViewBuilder let content: () -> Content
     @AppStorage(GlassStyle.key) private var glassStyleRaw = GlassStyle.deep.rawValue
     private var glassStyle: GlassStyle { GlassStyle(rawValue: glassStyleRaw) ?? .deep }
@@ -442,7 +503,24 @@ private struct FloatingOverlayShell<Content: View>: View {
     var body: some View {
         ZStack {
             GlassPlate(shape: shape, style: glassStyle)
-            content()
+            // 垫在内容之下的原生窗口拖移层：任意顶栏空白区、标题区或外边距拖拽都能丝滑挪动窗口，
+            // 不干扰按钮点击、文字选择和列表滚动；双击可一键回正居中。
+            WindowDragSurface(onDoubleClick: onRecenter)
+            VStack(spacing: 0) {
+                // 顶部极细拖手条：既作为可拖动视觉暗示，也提供专属拖动热区（双击居中复位）。
+                ZStack {
+                    WindowDragSurface(onDoubleClick: onRecenter)
+                    Capsule()
+                        .fill(.white.opacity(0.24))
+                        .frame(width: 38, height: 3.5)
+                        .allowsHitTesting(false)
+                }
+                .frame(height: 12)
+                .help("拖动可移动浮窗位置，双击复位居中")
+
+                content()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(shape)
@@ -466,6 +544,37 @@ private struct FloatingOverlayShell<Content: View>: View {
                     appeared = true
                 }
             }
+        }
+    }
+}
+
+// 原生 AppKit 窗口拖移视图：在 NSHostingView 内显式调用 performDrag，绕开 SwiftUI 吞掉 isMovableByWindowBackground 的限制。
+private struct WindowDragSurface: NSViewRepresentable {
+    var onDoubleClick: () -> Void
+
+    func makeNSView(context: Context) -> DragNSView {
+        let view = DragNSView()
+        view.onDoubleClick = onDoubleClick
+        return view
+    }
+
+    func updateNSView(_ nsView: DragNSView, context: Context) {
+        nsView.onDoubleClick = onDoubleClick
+    }
+
+    final class DragNSView: NSView {
+        var onDoubleClick: (() -> Void)?
+
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                onDoubleClick?()
+                return
+            }
+            window?.performDrag(with: event)
         }
     }
 }
