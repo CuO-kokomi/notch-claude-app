@@ -239,7 +239,7 @@ struct VocabQuickCaptureView: View {
 
             TextField("", text: $inputWord, prompt: Text("敲入新词或顽固词…").foregroundStyle(.white.opacity(0.36)))
                 .textFieldStyle(.plain)
-                .font(.system(size: 20, weight: .semibold, design: .serif))
+                .vocabWordFont(size: 20, weight: .semibold)
                 .foregroundStyle(.white)
                 .focused($focusedField, equals: .word)
                 .onSubmit { saveAndClose() }
@@ -382,11 +382,11 @@ struct VocabQuickCaptureView: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Text(res.word)
-                    .font(.system(size: 16, weight: .bold, design: .serif))
+                    .vocabWordFont(size: 16, weight: .bold)
                     .foregroundStyle(.white)
                 if !res.phonetic.isEmpty {
                     Text(res.phonetic)
-                        .font(.system(size: 12, design: .serif))
+                        .vocabPhoneticFont(size: 12)
                         .foregroundStyle(.white.opacity(0.62))
                 }
                 if !res.pos.isEmpty {
@@ -461,7 +461,7 @@ struct VocabQuickCaptureView: View {
                 } label: {
                     HStack(spacing: 7) {
                         Text(suggestion.word)
-                            .font(.system(size: 13, weight: .semibold, design: .serif))
+                            .vocabWordFont(size: 13, weight: .semibold)
                             .foregroundStyle(.white)
                         if !suggestion.pos.isEmpty {
                             Text(suggestion.pos)

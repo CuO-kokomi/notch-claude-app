@@ -81,7 +81,7 @@ struct VocabWidget: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 4) {
                                 Text(word.word)
-                                    .font(.system(size: 14.5, weight: .bold))
+                                    .vocabWordFont(size: 14.5, weight: .bold)
                                     .foregroundStyle(.white.opacity(0.95))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
@@ -384,7 +384,7 @@ struct VocabNotchFlashcardView: View {
             Spacer(minLength: 4)
             HStack(spacing: 10) {
                 Text(card.word)
-                    .font(.system(size: 36, weight: .bold, design: .serif))
+                    .vocabWordFont(size: 36, weight: .bold)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
@@ -404,7 +404,7 @@ struct VocabNotchFlashcardView: View {
 
             if !card.phonetic.isEmpty {
                 Text(card.phonetic)
-                    .font(.system(size: 14, design: .serif))
+                    .vocabPhoneticFont(size: 14)
                     .foregroundStyle(.white.opacity(0.56))
             }
             Spacer(minLength: 4)
@@ -418,7 +418,7 @@ struct VocabNotchFlashcardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Text(card.word)
-                        .font(.system(size: 24, weight: .bold, design: .serif))
+                        .vocabWordFont(size: 24, weight: .bold)
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.65)
@@ -436,7 +436,7 @@ struct VocabNotchFlashcardView: View {
 
                 if !card.phonetic.isEmpty {
                     Text(card.phonetic)
-                        .font(.system(size: 12.5, design: .serif))
+                        .vocabPhoneticFont(size: 12.5)
                         .foregroundStyle(.white.opacity(0.56))
                 }
 
@@ -1162,7 +1162,7 @@ struct VocabNotchPKView: View {
                         .lineLimit(1)
                 } else {
                     Text(word)
-                        .font(.system(size: 26, weight: .bold, design: .serif))
+                        .vocabWordFont(size: 26, weight: .bold)
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)

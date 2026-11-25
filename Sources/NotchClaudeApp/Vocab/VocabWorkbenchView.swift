@@ -880,12 +880,12 @@ private struct WordRowView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.word)
-                    .font(.system(size: 14.5, weight: .bold, design: .serif))
+                    .vocabWordFont(size: 14.5, weight: .bold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 if !item.phonetic.isEmpty {
                     Text(item.phonetic)
-                        .font(.system(size: 9.5, design: .serif))
+                        .vocabPhoneticFont(size: 9.5)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -1031,10 +1031,10 @@ private struct VocabWordEditorSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(item.word)
-                    .font(.system(size: 22, weight: .bold, design: .serif))
+                    .vocabWordFont(size: 22, weight: .bold)
                 if !phonetic.isEmpty {
                     Text(phonetic)
-                        .font(.system(size: 13, design: .serif))
+                        .vocabPhoneticFont(size: 13)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1298,7 +1298,7 @@ private struct VocabWorkbenchFlashcardView: View {
                     VStack(spacing: 8) {
                         HStack(spacing: 12) {
                             Text(card.word)
-                                .font(.system(size: 40, weight: .bold, design: .serif))
+                                .vocabWordFont(size: 40, weight: .bold)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.6)
@@ -1318,7 +1318,7 @@ private struct VocabWorkbenchFlashcardView: View {
 
                         if !card.phonetic.isEmpty {
                             Text(card.phonetic)
-                                .font(.system(size: 17, design: .serif))
+                                .vocabPhoneticFont(size: 17)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -2238,7 +2238,7 @@ private struct WorkbenchPKOptionCard: View {
                     )
                 } else {
                     Text(word)
-                        .font(.system(size: 24, weight: .bold, design: .serif))
+                        .vocabWordFont(size: 24, weight: .bold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -2501,12 +2501,12 @@ private struct VocabOcclusionTableView: View {
                         .background(VocabTheme.surfaceMuted, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 } else {
                     Text(word.word)
-                        .font(.system(size: 14.5, weight: .bold, design: .serif))
+                        .vocabWordFont(size: 14.5, weight: .bold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if !word.phonetic.isEmpty {
                         Text(word.phonetic)
-                            .font(.system(size: 10.5, design: .serif))
+                            .vocabPhoneticFont(size: 10.5)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -2698,6 +2698,7 @@ private struct VocabSettingsView: View {
     var onAppearanceChanged: () -> Void
 
     @AppStorage(VocabWorkbenchController.themeKey) private var isDarkMode: Bool = true
+    @AppStorage(VocabWordFontStyle.defaultsKey) private var wordFontRaw: String = VocabWordFontStyle.rounded.rawValue
     @AppStorage(VocabDatabaseManager.dailyNewLimitKey) private var dailyNewLimit: Int = 20
     @AppStorage(VocabAudioService.accentKey) private var audioAccent: String = "us"
     @AppStorage(OverlayPlacement.quickCaptureCenteredKey) private var quickCaptureCentered: Bool = true
@@ -2725,7 +2726,7 @@ private struct VocabSettingsView: View {
 
     var body: some View {
         Form {
-            Section("工作台外观") {
+            Section("工作台外观与字体") {
                 Picker("主题", selection: $isDarkMode) {
                     Text("深色").tag(true)
                     Text("浅色").tag(false)
@@ -2733,7 +2734,25 @@ private struct VocabSettingsView: View {
                 .pickerStyle(.segmented)
                 .onChange(of: isDarkMode) { _, _ in onAppearanceChanged() }
 
-                Text("仅作用于当前独立生词工作台窗口，不影响灵动岛暗色玻璃外观。")
+                Picker("单词字体", selection: $wordFontRaw) {
+                    ForEach(VocabWordFontStyle.allCases) { style in
+                        Text(style.title).tag(style.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                HStack(spacing: 8) {
+                    Text("预览")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("compromise")
+                        .vocabWordFont(size: 17, weight: .bold)
+                    Text("/ˈkɒmprəmaɪz/")
+                        .vocabPhoneticFont(size: 12)
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("主题仅作用于独立生词工作台；单词字体同步生效于刘海闪卡、形近词 PK、极速录词与工作台。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

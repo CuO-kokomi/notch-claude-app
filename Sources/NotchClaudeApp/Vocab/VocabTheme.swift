@@ -209,6 +209,81 @@ struct VocabEmptyStateView<Actions: View>: View {
     }
 }
 
+// MARK: - 单词字体风格（默认 SF Rounded 圆润体，设置页可实时切换）
+
+enum VocabWordFontStyle: String, CaseIterable, Identifiable {
+    case rounded
+    case sans
+    case avenir
+    case mono
+    case serif
+
+    static let defaultsKey = "vocabWordFontStyle"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .rounded: "圆润体"
+        case .sans: "无衬线"
+        case .avenir: "Avenir"
+        case .mono: "等宽体"
+        case .serif: "衬线体"
+        }
+    }
+
+    func font(size: CGFloat, weight: Font.Weight = .bold) -> Font {
+        switch self {
+        case .rounded:
+            return .system(size: size, weight: weight, design: .rounded)
+        case .sans:
+            return .system(size: size, weight: weight, design: .default)
+        case .avenir:
+            let name: String
+            switch weight {
+            case .bold, .heavy, .black: name = "AvenirNext-DemiBold"
+            case .semibold, .medium: name = "AvenirNext-Medium"
+            default: name = "AvenirNext-Regular"
+            }
+            return .custom(name, size: size)
+        case .mono:
+            return .system(size: size, weight: weight, design: .monospaced)
+        case .serif:
+            return .system(size: size, weight: weight, design: .serif)
+        }
+    }
+
+    func phoneticFont(size: CGFloat) -> Font {
+        switch self {
+        case .rounded: return .system(size: size, weight: .regular, design: .rounded)
+        case .mono: return .system(size: size, weight: .regular, design: .monospaced)
+        default: return .system(size: size, weight: .regular, design: .default)
+        }
+    }
+}
+
+private struct VocabWordFontModifier: ViewModifier {
+    let size: CGFloat
+    let weight: Font.Weight
+    let isPhonetic: Bool
+    @AppStorage(VocabWordFontStyle.defaultsKey) private var styleRaw = VocabWordFontStyle.rounded.rawValue
+
+    func body(content: Content) -> some View {
+        let style = VocabWordFontStyle(rawValue: styleRaw) ?? .rounded
+        content.font(isPhonetic ? style.phoneticFont(size: size) : style.font(size: size, weight: weight))
+    }
+}
+
+extension View {
+    func vocabWordFont(size: CGFloat, weight: Font.Weight = .bold) -> some View {
+        modifier(VocabWordFontModifier(size: size, weight: weight, isPhonetic: false))
+    }
+
+    func vocabPhoneticFont(size: CGFloat) -> some View {
+        modifier(VocabWordFontModifier(size: size, weight: .regular, isPhonetic: true))
+    }
+}
+
 // MARK: - 形近词差异字母高亮
 
 struct VocabDiffHighlighterView: View {
@@ -225,7 +300,7 @@ struct VocabDiffHighlighterView: View {
             ForEach(segments) { seg in
                 if seg.isDifferent {
                     Text(seg.text)
-                        .font(.system(size: fontSize, weight: .bold, design: .monospaced))
+                        .vocabWordFont(size: fontSize, weight: .bold)
                         .foregroundStyle(highlightColor)
                         .padding(.horizontal, 2)
                         .padding(.vertical, 1)
@@ -235,7 +310,7 @@ struct VocabDiffHighlighterView: View {
                         )
                 } else {
                     Text(seg.text)
-                        .font(.system(size: fontSize, weight: .medium, design: .monospaced))
+                        .vocabWordFont(size: fontSize, weight: .semibold)
                         .foregroundStyle(baseColor)
                 }
             }
@@ -293,7 +368,7 @@ struct VocabDerivativeFamilyView: View {
                         }
 
                         Text(item.word)
-                            .font(.system(size: 13, weight: .semibold, design: .serif))
+                            .vocabWordFont(size: 13, weight: .semibold)
                             .foregroundStyle(darkGlass ? Color.white : .primary)
 
                         Text(item.def)
