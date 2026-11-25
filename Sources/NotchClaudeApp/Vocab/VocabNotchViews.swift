@@ -994,7 +994,7 @@ struct VocabNotchPKView: View {
             }
             .padding(.top, 2)
 
-            // A / B 两个选项卡
+            // A / B 两个选项卡（弹性填满中部空间，底部提示/解析栏贴底不留大片空白）
             HStack(spacing: 12) {
                 pkOptionCard(
                     keyLabel: "A",
@@ -1020,6 +1020,7 @@ struct VocabNotchPKView: View {
                     answer(choseA: false)
                 }
             }
+            .frame(maxHeight: .infinity)
 
             // 答题后解析 + 助记 + 顺手收编干扰词 + 下一题
             if selectedOption != nil {
@@ -1096,10 +1097,10 @@ struct VocabNotchPKView: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(.white.opacity(0.45))
                 }
+                .frame(minHeight: 28)
             }
-
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func pkOptionCard(
@@ -1145,29 +1146,32 @@ struct VocabNotchPKView: View {
                     }
                 }
 
+                Spacer(minLength: 0)
+
                 if hasAnswered {
                     VocabDiffHighlighterView(
                         word: word,
                         compareTo: compareTo,
-                        fontSize: 21,
+                        fontSize: 22,
                         highlightColor: isTarget ? .green : .red,
                         baseColor: .white
                     )
                     Text(def)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.72))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(1)
                 } else {
                     Text(word)
-                        .font(.system(size: 24, weight: .bold, design: .serif))
+                        .font(.system(size: 26, weight: .bold, design: .serif))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                        .padding(.vertical, 6)
                 }
+
+                Spacer(minLength: 0)
             }
             .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 114)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(bgColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)

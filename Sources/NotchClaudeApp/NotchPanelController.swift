@@ -47,10 +47,12 @@ enum NotchLayout {
     static let quickCaptureHeight: CGFloat = 340
     static let vocabReviewWidth: CGFloat = 780
     static let vocabReviewHeight: CGFloat = 330
+    static let vocabPKWidth: CGFloat = 760
+    static let vocabPKHeight: CGFloat = 258
     static let questionWidth: CGFloat = 890
     static let addWidth: CGFloat = 3 * widgetUnitWidth + horizontalPadding // 550
 
-    static let maxExpandedHeight: CGFloat = max(normalHeight, translateHeight, sessionHeight, quickCaptureHeight, vocabReviewHeight)
+    static let maxExpandedHeight: CGFloat = max(normalHeight, translateHeight, sessionHeight, quickCaptureHeight, vocabReviewHeight, vocabPKHeight)
 
     static func clampedWidth(_ preferred: CGFloat, screenWidth: CGFloat) -> CGFloat {
         let fitted = max(collapsedWidth, screenWidth - overshootMarginH * 2 - 16)
@@ -78,8 +80,10 @@ enum NotchLayout {
             return CGSize(width: clampedWidth(sessionWidth, screenWidth: screenWidth), height: sessionHeight)
         case .quickCapture:
             return CGSize(width: clampedWidth(quickCaptureWidth, screenWidth: screenWidth), height: quickCaptureHeight)
-        case .vocabFlashcard, .vocabPK:
+        case .vocabFlashcard:
             return CGSize(width: clampedWidth(vocabReviewWidth, screenWidth: screenWidth), height: vocabReviewHeight)
+        case .vocabPK:
+            return CGSize(width: clampedWidth(vocabPKWidth, screenWidth: screenWidth), height: vocabPKHeight)
         }
     }
 
