@@ -54,8 +54,8 @@ final class WidgetEnvironment: ObservableObject {
         notifications.onActivateSession = { [weak self] id in
             self?.focusSession(id)
         }
-        usage.onFiveHourThreshold = { [weak self] percent in
-            self?.notifications.notifyUsage(percent: percent)
+        usage.onFiveHourThreshold = { [weak self] remaining in
+            self?.notifications.notifyUsage(remainingPercent: remaining)
         }
         claudeStatus.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()

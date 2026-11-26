@@ -48,8 +48,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     // 5 小时额度快用完：每个重置周期提醒一次。
-    func notifyUsage(percent: Int) {
-        notify(title: "5 小时额度已用 \(percent)%", body: "接近上限，注意收尾或换个时段继续", sound: "Purr")
+    func notifyUsage(remainingPercent: Int) {
+        notify(title: "5 小时额度仅剩 \(remainingPercent)%", body: "接近上限，注意收尾或换个时段继续", sound: "Purr")
     }
 
     func requestAuthorizationIfNeeded() {

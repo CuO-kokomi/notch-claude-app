@@ -12,6 +12,11 @@ struct RateWindow: Equatable {
         return usedPercent
     }
 
+    // 剩余额度百分比（0...100）；重置时间已过视作满额 100%。
+    func remainingPercent(now: Date = Date()) -> Double {
+        min(100, max(0, 100 - percent(now: now)))
+    }
+
     func resetText(now: Date = Date()) -> String {
         guard let resetsAt else { return "—" }
         let seconds = Int(resetsAt.timeIntervalSince(now))
@@ -290,7 +295,7 @@ final class UsageProvider: ObservableObject {
         if let window = fiveHour, window.percent() >= Self.warnThreshold,
            notifiedResetAt != window.resetsAt {
             notifiedResetAt = window.resetsAt
-            onFiveHourThreshold?(Int(window.percent().rounded()))
+            onFiveHourThreshold?(Int(window.remainingPercent().rounded()))
         }
     }
 

@@ -6,7 +6,17 @@ final class UsageLogicTests: XCTestCase {
         let now = Date()
         let window = RateWindow(usedPercent: 73, resetsAt: now.addingTimeInterval(-5))
         XCTAssertEqual(window.percent(now: now), 0)
+        XCTAssertEqual(window.remainingPercent(now: now), 100)
         XCTAssertEqual(window.resetText(now: now), "已重置")
+    }
+
+    func testRemainingPercentClampsAndReflectsUsage() {
+        let now = Date()
+        let future = now.addingTimeInterval(3600)
+        XCTAssertEqual(RateWindow(usedPercent: 41, resetsAt: future).remainingPercent(now: now), 59)
+        XCTAssertEqual(RateWindow(usedPercent: 0, resetsAt: future).remainingPercent(now: now), 100)
+        XCTAssertEqual(RateWindow(usedPercent: 100, resetsAt: future).remainingPercent(now: now), 0)
+        XCTAssertEqual(RateWindow(usedPercent: 120, resetsAt: future).remainingPercent(now: now), 0)
     }
 
     func testResetText() {

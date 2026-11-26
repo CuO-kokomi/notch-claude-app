@@ -30,9 +30,9 @@ struct UsageWidget: View {
         }
     }
 
-    // 标题标明当前查看的 Agent；数据超过 10 分钟没更新时附上读数时间。
+    // 标题标明当前查看的 Agent 余量；数据超过 10 分钟没更新时附上读数时间。
     private var title: String {
-        let base = "\(usage.selectedAgent.shortName) 用量"
+        let base = "\(usage.selectedAgent.shortName) 余量"
         let updated: Date? = {
             switch usage.selectedAgent {
             case .claude: return usage.rateUpdatedAt
@@ -144,9 +144,9 @@ struct UsageWidget: View {
 
     private var claudeEmptyText: String {
         switch usage.fallbackStatus {
-        case .loading: return "正在读取用量…"
+        case .loading: return "正在读取额度…"
         case .needsLogin: return "Claude Code 未登录\n终端运行 claude auth login"
-        case .failed(let reason): return "读不到用量\n\(reason)"
+        case .failed(let reason): return "读不到额度\n\(reason)"
         case .idle: return usage.bridgeEnabled ? "等待 Claude Code\n刷新状态栏" : "右键开启「用量额度」"
         }
     }
@@ -419,7 +419,14 @@ private struct RateRing: View {
     let now: Date
     var tint: Color = UsageColor.brand
 
-    private var percent: Double { window?.percent(now: now) ?? 0 }
+    private var remaining: Double { window?.remainingPercent(now: now) ?? 0 }
+
+    private var tooltipText: String {
+        guard let window else { return "\(label)：无数据" }
+        let rem = Int(window.remainingPercent(now: now).rounded())
+        let used = Int(window.percent(now: now).rounded())
+        return "\(label)：剩余 \(rem)%（已用 \(used)%）"
+    }
 
     var body: some View {
         VStack(spacing: 1.5) {
@@ -427,11 +434,11 @@ private struct RateRing: View {
                 Circle()
                     .stroke(.white.opacity(0.1), lineWidth: 4.5)
                 Circle()
-                    .trim(from: 0, to: percent / 100)
-                    .stroke(UsageColor.rate(percent, tint: tint), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                    .trim(from: 0, to: window == nil ? 0 : remaining / 100)
+                    .stroke(UsageColor.remaining(remaining, tint: tint), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .animation(.easeOut(duration: 0.5), value: percent)
-                Text(window == nil ? "—" : "\(Int(percent.rounded()))%")
+                    .animation(.easeOut(duration: 0.5), value: remaining)
+                Text(window == nil ? "—" : "\(Int(remaining.rounded()))%")
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.white)
@@ -450,16 +457,17 @@ private struct RateRing: View {
                 .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity)
+        .help(tooltipText)
     }
 }
 
 enum UsageColor {
-    // Claude 品牌珊瑚色做额度环的默认语义色；越接近用完越暖越红。
+    // Claude 品牌珊瑚色做额度环的默认语义色；剩余越少越暖越红。
     static let brand = Color(red: 0.85, green: 0.47, blue: 0.34)
 
-    static func rate(_ percent: Double, tint: Color = brand) -> Color {
-        if percent >= 90 { return .red }
-        if percent >= 70 { return .yellow }
+    static func remaining(_ remainingPercent: Double, tint: Color = brand) -> Color {
+        if remainingPercent <= 10 { return .red }
+        if remainingPercent <= 30 { return .yellow }
         return tint
     }
 

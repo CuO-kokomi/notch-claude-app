@@ -10,7 +10,7 @@ enum WidgetRegistry {
         ),
         WidgetDescriptor(
             id: "usage",
-            displayName: "用量",
+            displayName: "额度",
             iconName: "gauge.with.dots.needle.33percent",
             viewBuilder: { env, align in AnyView(UsageWidget(usage: env.usage, claude: env.claudeStatus, titleAlignment: align)) }
         ),
