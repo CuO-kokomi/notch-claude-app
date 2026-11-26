@@ -30,7 +30,7 @@ struct UsageWidget: View {
         }
     }
 
-    // 标题标明当前查看的 Agent 余量；数据超过 10 分钟没更新时附上读数时间。
+    // 标题标明当前查看的 Agent 余量与套餐等级；数据超过 10 分钟没更新时改为附上读数时间。
     private var title: String {
         let base = "\(usage.selectedAgent.shortName) 余量"
         let updated: Date? = {
@@ -40,8 +40,20 @@ struct UsageWidget: View {
             case .antigravity: return usage.antigravityQuota?.updatedAt
             }
         }()
-        guard let updated, Date().timeIntervalSince(updated) > 600 else { return base }
-        return "\(base) · \(SessionHistoryProvider.timeAgo(updated))"
+        if let updated, Date().timeIntervalSince(updated) > 600 {
+            return "\(base) · \(SessionHistoryProvider.timeAgo(updated))"
+        }
+        let plan: String? = {
+            switch usage.selectedAgent {
+            case .claude: return nil
+            case .codex: return usage.codexQuota?.planName
+            case .antigravity: return usage.antigravityQuota?.planName
+            }
+        }()
+        if let plan, !plan.isEmpty {
+            return "\(base) · \(plan)"
+        }
+        return base
     }
 
     // MARK: - 底部 3 段图标切换条（与 AI 状态卡片统一，窄卡宽下清晰不截断）
@@ -203,32 +215,32 @@ struct UsageWidget: View {
         let liveContext = liveSession?.contextPercent
             ?? (Date().timeIntervalSince(quota.updatedAt) <= 30 * 60 ? quota.contextPercent : nil)
         return HStack(spacing: 4) {
-            if let plan = quota.planName, !plan.isEmpty {
-                Text(plan)
-                    .foregroundStyle(AIAgentKind.codex.tint.opacity(0.92))
-            }
             if let pct = liveContext {
                 Text("上下文 \(pct)%")
+                    .monospacedDigit()
                     .foregroundStyle(UsageColor.context(pct))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                    .layoutPriority(2)
             } else if let model = quota.modelName, !model.isEmpty {
                 Text(model)
-                    .foregroundStyle(.white.opacity(0.54))
+                    .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
             Spacer(minLength: 2)
             Button {
                 usage.refreshSelectedAgentNow()
             } label: {
                 Image(systemName: usage.codexRefreshing ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.62))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .help("立即刷新 Codex 配额")
         }
-        .font(.system(size: 11, weight: .semibold))
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        .font(.system(size: 10.5, weight: .semibold))
     }
 
     private var codexEmptyState: some View {
@@ -325,17 +337,18 @@ struct UsageWidget: View {
         let liveContext = liveSession.flatMap { usage.contextPercent(for: $0.id) ?? $0.contextPercent }
             ?? quota.contextPercent
         return HStack(spacing: 4) {
-            if let plan = quota.planName, !plan.isEmpty {
-                Text(plan)
-                    .foregroundStyle(AIAgentKind.antigravity.tint.opacity(0.92))
-            }
             if let pct = liveContext {
                 Text("上下文 \(pct)%")
+                    .monospacedDigit()
                     .foregroundStyle(UsageColor.context(pct))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                    .layoutPriority(2)
             } else if let model = quota.modelName, !model.isEmpty {
                 Text(model)
-                    .foregroundStyle(.white.opacity(0.54))
+                    .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
             Spacer(minLength: 2)
             if quota.hasPrimaryOrSecondary && quota.hasExtraRates {
@@ -347,12 +360,14 @@ struct UsageWidget: View {
                 } label: {
                     Text(showingClaude ? "Claude ▸" : "Gemini ▸")
                         .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(chipTint)
-                        .padding(.horizontal, 5.5)
+                        .foregroundStyle(.white.opacity(0.94))
+                        .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
-                        .background(Capsule().fill(chipTint.opacity(0.2)))
+                        .background(Capsule().fill(chipTint.opacity(0.32)))
+                        .overlay(Capsule().stroke(chipTint.opacity(0.55), lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .help("切换查看 Google 订阅内的 Gemini / Claude 额度")
             }
             Button {
@@ -363,11 +378,10 @@ struct UsageWidget: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .help("立即刷新 Antigravity 配额")
         }
-        .font(.system(size: 11, weight: .semibold))
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        .font(.system(size: 10.5, weight: .semibold))
     }
 
     private var antigravityEmptyState: some View {
