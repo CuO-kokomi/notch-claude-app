@@ -375,14 +375,21 @@ final class TranslationLogicTests: XCTestCase {
         XCTAssertEqual(models.primary?.usedPercent ?? -1, 40, accuracy: 0.01)
         XCTAssertEqual(models.secondary?.usedPercent ?? -1, 20, accuracy: 0.01)
 
-        // Antigravity transcript 实时上下文计算：input_tokens + cache_read_tokens / 1M（Gemini）或 200k（非 Gemini）。
+        // Antigravity transcript 实时上下文计算：Gemini 桌面默认 512K（超 512K 自动升 1M），非 Gemini 200k。
         let agyGeminiEntries: [[String: Any]] = [
-            ["type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 2488, "cache_read_tokens": 225_567],
+            ["type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 2590, "cache_read_tokens": 161_684, "output_tokens": 873],
         ]
         let geminiCtx = try XCTUnwrap(TranscriptParser.antigravityContextUsage(entries: agyGeminiEntries))
-        XCTAssertEqual(geminiCtx.used, 228_055)
-        XCTAssertEqual(geminiCtx.limit, 1_048_576)
-        XCTAssertEqual(geminiCtx.percent, 22)
+        XCTAssertEqual(geminiCtx.used, 165_147)
+        XCTAssertEqual(geminiCtx.limit, 524_288)
+        XCTAssertEqual(geminiCtx.percent, 31)
+
+        let agyGemini1MEntries: [[String: Any]] = [
+            ["type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 4000, "cache_read_tokens": 600_000, "output_tokens": 500],
+        ]
+        let gemini1MCtx = try XCTUnwrap(TranscriptParser.antigravityContextUsage(entries: agyGemini1MEntries))
+        XCTAssertEqual(gemini1MCtx.limit, 1_048_576)
+        XCTAssertEqual(gemini1MCtx.percent, 58)
 
         let agyClaudeEntries: [[String: Any]] = [
             ["type": "PLANNER_RESPONSE", "model": "claude-sonnet-4-5", "input_tokens": 10_000, "cache_read_tokens": 50_000],

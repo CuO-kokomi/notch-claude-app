@@ -176,8 +176,8 @@ enum TranscriptParser {
     // MARK: - Antigravity transcript 上下文用量
 
     // 解析 Antigravity `transcript.jsonl` / `transcript_full.jsonl` 中最近一条带 token 统计的
-    // `PLANNER_RESPONSE`（input_tokens + cache_read_tokens = 本轮实际上下文长度）。
-    // 模型窗口：Gemini 系列按 1M（1,048,576，与 agy statusline 的 context_window_size 一致），
+    // `PLANNER_RESPONSE`（input_tokens + cache_read_tokens + output_tokens = 当轮结束后的上下文长度）。
+    // 模型窗口：Antigravity 桌面版 Gemini 4 实际可用上下文上限为 512K（524,288，超过该水位则自动升至 1M = 1,048,576），
     // 其余模型若带 1m 或水位曾超 200k 按 1M，否则按 200k。
     static func antigravityContextUsage(entries: [[String: Any]]) -> (used: Int, limit: Int, percent: Int)? {
         var currentUsed: Int?
@@ -187,8 +187,10 @@ enum TranscriptParser {
         for entry in entries.reversed() {
             let input = intValue(entry["input_tokens"])
             let cacheRead = intValue(entry["cache_read_tokens"])
-            let used = input + cacheRead
-            guard used > 0 else { continue }
+            let output = intValue(entry["output_tokens"])
+            let promptUsed = input + cacheRead
+            guard promptUsed > 0 else { continue }
+            let used = promptUsed + output
 
             if currentUsed == nil {
                 currentUsed = used
@@ -201,7 +203,7 @@ enum TranscriptParser {
         let lowerModel = (currentModel ?? "").lowercased()
         let limit: Int
         if lowerModel.contains("gemini") {
-            limit = 1_048_576
+            limit = watermark > 524_288 ? 1_048_576 : 524_288
         } else if lowerModel.contains("1m") || watermark > 200_000 {
             limit = 1_000_000
         } else {
