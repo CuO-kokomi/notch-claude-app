@@ -341,13 +341,11 @@ enum CodexQuotaReader {
         }
 
         if let info = payload["info"] as? [String: Any],
-           let windowSize = QuotaJSON.number(info["model_context_window"]), windowSize > 0 {
-            let lastUsage = info["last_token_usage"] as? [String: Any]
-            let totalUsage = info["total_token_usage"] as? [String: Any]
-            let used = QuotaJSON.number(lastUsage?["total_tokens"])
-                ?? QuotaJSON.number(lastUsage?["input_tokens"])
-                ?? QuotaJSON.number(totalUsage?["total_tokens"])
-                ?? QuotaJSON.number(totalUsage?["input_tokens"])
+           let windowSize = QuotaJSON.number(info["model_context_window"]), windowSize > 0,
+           let lastUsage = info["last_token_usage"] as? [String: Any] {
+            // 只取 last_token_usage（当轮上下文），绝不回退到 total_token_usage（跨轮累计 token）。
+            let used = QuotaJSON.number(lastUsage["total_tokens"])
+                ?? QuotaJSON.number(lastUsage["input_tokens"])
             if let used, used >= 0 {
                 result.contextPercent = min(100, max(0, Int((used / windowSize * 100.0).rounded())))
                 hasUsefulField = true
@@ -736,7 +734,11 @@ enum AntigravityQuotaReader {
                 continue
             }
             guard let data = try? Data(contentsOf: file.url),
-                  let snapshot = parseStatuslineJSON(data, mtime: file.mtime) else { continue }
+                  var snapshot = parseStatuslineJSON(data, mtime: file.mtime) else { continue }
+            // 超过 30 分钟未更新的 statusline 文件不携带历史会话上下文，避免旧 CLI 读数污染桌面会话。
+            if now.timeIntervalSince(file.mtime) > 30 * 60 {
+                snapshot.contextPercent = nil
+            }
             if snapshot.hasRates {
                 return snapshot
             }
@@ -745,6 +747,57 @@ enum AntigravityQuotaReader {
             }
         }
         return fallbackMeta
+    }
+
+    // 按会话维度提取近期（默认 30 分钟内）agy statusLine 上下文，键与 hook 写入的 `agy-<conversation_id>` 对齐。
+    static func readStatuslineContexts(
+        dir: URL = defaultDir,
+        maxAge: TimeInterval = 30 * 60,
+        now: Date = Date()
+    ) -> [String: LiveContext] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return [:] }
+
+        var contexts: [String: LiveContext] = [:]
+        for url in urls where url.pathExtension == "json" {
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? .distantPast
+            guard now.timeIntervalSince(mtime) <= maxAge else { continue }
+            guard let data = try? Data(contentsOf: url),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+
+            let rawCID = ((root["conversation_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 }
+                ?? ((root["session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .flatMap { $0.isEmpty ? nil : $0 }
+            guard let rawCID else { continue }
+
+            guard let ctxWindow = root["context_window"] as? [String: Any],
+                  let used = QuotaJSON.number(ctxWindow["used_percentage"]) else { continue }
+
+            let sanitized = rawCID.replacingOccurrences(of: #"[^a-zA-Z0-9._-]"#, with: "_", options: .regularExpression)
+            let sessionKey = sanitized.hasPrefix("agy-") ? sanitized : "agy-\(sanitized)"
+            let model: String? = {
+                if let dict = root["model"] as? [String: Any] {
+                    return (dict["display_name"] as? String) ?? (dict["id"] as? String)
+                }
+                return root["model"] as? String
+            }()
+
+            let entry = LiveContext(
+                percent: min(100, max(0, Int(used.rounded()))),
+                windowSize: QuotaJSON.intValue(ctxWindow["context_window_size"]),
+                model: model,
+                updatedAt: mtime
+            )
+            if let existing = contexts[sessionKey], existing.updatedAt > mtime {
+                continue
+            }
+            contexts[sessionKey] = entry
+        }
+        return contexts
     }
 
     // MARK: - 桌面版凭据与 Cloud Code API 解析（纯函数，便于单测）

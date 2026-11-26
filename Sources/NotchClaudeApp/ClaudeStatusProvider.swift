@@ -125,6 +125,16 @@ final class ClaudeStatusProvider: ObservableObject {
             }
             var session = payload.session(id: fileID)
             session.subagentCount = Self.liveSubagents(in: agentsDir)
+            if session.contextPercent == nil, let path = session.transcriptPath,
+               session.agent == .antigravity || session.agent == .claude {
+                let force1M = UserDefaults.standard.bool(forKey: Self.context1MKey)
+                session.contextPercent = contextCache.contextPercent(
+                    path: path,
+                    sessionId: session.id,
+                    agent: session.agent,
+                    force1M: force1M
+                )
+            }
             // 思考/输出中途按 Esc 不触发任何 hook，只在 Claude Code transcript 末尾留下打断标记。
             if session.agent == .claude,
                session.status.isActive,
@@ -159,13 +169,13 @@ final class ClaudeStatusProvider: ObservableObject {
         }
     }
 
-    // 合并 Codex 被动 rollout 会话：如果已有更新的 Codex hook 会话（同 id 或同 cwd），优先保留 hook 会话。
+    // 合并 Codex 被动 rollout 会话：如果已有更新的 Codex hook 会话（同 id 或同 cwd），优先保留 hook 会话并继承 rollout 的上下文百分比。
     private func mergeCodexRollouts(into loaded: inout [ClaudeSession]) {
         guard !cachedCodexRollouts.isEmpty else { return }
-        let hookCodex = loaded.filter { $0.agent == .codex }
         for rollout in cachedCodexRollouts {
             let rolloutUpdated = rollout.updatedAt ?? .distantPast
-            let shadowed = hookCodex.contains { existing in
+            if let existingIndex = loaded.firstIndex(where: { existing in
+                guard existing.agent == .codex else { return false }
                 let existingUpdated = existing.updatedAt ?? .distantPast
                 if existing.id == rollout.id && existingUpdated >= rolloutUpdated {
                     return true
@@ -175,14 +185,18 @@ final class ClaudeStatusProvider: ObservableObject {
                     return true
                 }
                 return false
-            }
-            if !shadowed {
+            }) {
+                if loaded[existingIndex].contextPercent == nil, let pct = rollout.contextPercent {
+                    loaded[existingIndex].contextPercent = pct
+                }
+            } else {
                 loaded.append(rollout)
             }
         }
     }
 
     private let interruptDetector = TranscriptParser.InterruptDetector()
+    private let contextCache = TranscriptParser.ContextCache()
 
     // 子代理标记文件计数；超过 30 分钟没结束的视为崩溃残留，不计入。
     private nonisolated static func liveSubagents(in dir: URL) -> Int {
@@ -238,7 +252,7 @@ final class ClaudeStatusProvider: ObservableObject {
         var enriched = loaded.map { session -> ClaudeSession in
             var s = session
             s.lastResult = lastResults[s.id]
-            s.contextPercent = contextPercents[s.id] ?? s.contextPercent
+            s.contextPercent = s.contextPercent ?? contextPercents[s.id]
             return s
         }
         enriched.sort {

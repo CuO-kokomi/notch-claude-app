@@ -123,22 +123,24 @@ struct UsageWidget: View {
 
     @ViewBuilder
     private var claudeContextLine: some View {
-        if let session = claude.allSessions.first(where: { $0.agent == .claude }) ?? claude.sessions.first,
-           let live = usage.contexts[session.id] {
-            HStack(spacing: 4) {
-                Text("上下文")
-                    .foregroundStyle(.white.opacity(0.5))
-                Text("\(live.percent)%")
-                    .foregroundStyle(UsageColor.context(live.percent))
-                if let model = live.model {
-                    Text("· \(model)")
+        if let session = claude.allSessions.first(where: { $0.agent == .claude }) ?? claude.sessions.first(where: { $0.agent == .claude }) {
+            let live = usage.contexts[session.id]
+            if let pct = live?.percent ?? session.contextPercent {
+                HStack(spacing: 4) {
+                    Text("上下文")
                         .foregroundStyle(.white.opacity(0.5))
-                        .lineLimit(1)
+                    Text("\(pct)%")
+                        .foregroundStyle(UsageColor.context(pct))
+                    if let model = live?.model {
+                        Text("· \(model)")
+                            .foregroundStyle(.white.opacity(0.5))
+                            .lineLimit(1)
+                    }
                 }
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             }
-            .font(.system(size: 11, weight: .semibold))
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
         }
     }
 
@@ -197,12 +199,15 @@ struct UsageWidget: View {
     }
 
     private func codexMetaLine(_ quota: AgentQuotaSnapshot) -> some View {
-        HStack(spacing: 4) {
+        let liveSession = claude.allSessions.first(where: { $0.agent == .codex })
+        let liveContext = liveSession?.contextPercent
+            ?? (Date().timeIntervalSince(quota.updatedAt) <= 30 * 60 ? quota.contextPercent : nil)
+        return HStack(spacing: 4) {
             if let plan = quota.planName, !plan.isEmpty {
                 Text(plan)
                     .foregroundStyle(AIAgentKind.codex.tint.opacity(0.92))
             }
-            if let pct = quota.contextPercent {
+            if let pct = liveContext {
                 Text("上下文 \(pct)%")
                     .foregroundStyle(UsageColor.context(pct))
             } else if let model = quota.modelName, !model.isEmpty {
@@ -316,12 +321,15 @@ struct UsageWidget: View {
     }
 
     private func antigravityMetaLine(_ quota: AgentQuotaSnapshot, showingClaude: Bool) -> some View {
-        HStack(spacing: 4) {
+        let liveSession = claude.allSessions.first(where: { $0.agent == .antigravity })
+        let liveContext = liveSession.flatMap { usage.contextPercent(for: $0.id) ?? $0.contextPercent }
+            ?? quota.contextPercent
+        return HStack(spacing: 4) {
             if let plan = quota.planName, !plan.isEmpty {
                 Text(plan)
                     .foregroundStyle(AIAgentKind.antigravity.tint.opacity(0.92))
             }
-            if let pct = quota.contextPercent {
+            if let pct = liveContext {
                 Text("上下文 \(pct)%")
                     .foregroundStyle(UsageColor.context(pct))
             } else if let model = quota.modelName, !model.isEmpty {

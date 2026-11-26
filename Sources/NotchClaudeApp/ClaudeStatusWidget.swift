@@ -91,7 +91,9 @@ struct ClaudeStatusWidget: View {
             baseTitle = claude.sessions.first?.agent.shortName ?? "Claude"
         }
 
-        guard let session = claude.sessions.first,
+        let targetSession = hoveredID.flatMap { id in claude.sessions.first(where: { $0.id == id }) }
+            ?? claude.sessions.first
+        guard let session = targetSession,
               let percent = contextPercent(for: session) else { return baseTitle }
         return "\(baseTitle) · 上下文 \(percent)%"
     }
@@ -101,9 +103,9 @@ struct ClaudeStatusWidget: View {
         case .claude:
             return usage.contextPercent(for: session.id) ?? session.contextPercent
         case .codex:
-            return session.contextPercent ?? usage.codexQuota?.contextPercent
+            return session.contextPercent
         case .antigravity:
-            return session.contextPercent ?? usage.antigravityQuota?.contextPercent
+            return usage.contextPercent(for: session.id) ?? session.contextPercent
         }
     }
 

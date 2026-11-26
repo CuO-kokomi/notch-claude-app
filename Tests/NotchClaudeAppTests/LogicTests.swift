@@ -374,6 +374,39 @@ final class TranslationLogicTests: XCTestCase {
         let models = try XCTUnwrap(AntigravityQuotaReader.parseAvailableModelsJSON(modelsJSON, planName: "Ultra", now: now))
         XCTAssertEqual(models.primary?.usedPercent ?? -1, 40, accuracy: 0.01)
         XCTAssertEqual(models.secondary?.usedPercent ?? -1, 20, accuracy: 0.01)
+
+        // Antigravity transcript 实时上下文计算：input_tokens + cache_read_tokens / 1M（Gemini）或 200k（非 Gemini）。
+        let agyGeminiEntries: [[String: Any]] = [
+            ["type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 2488, "cache_read_tokens": 225_567],
+        ]
+        let geminiCtx = try XCTUnwrap(TranscriptParser.antigravityContextUsage(entries: agyGeminiEntries))
+        XCTAssertEqual(geminiCtx.used, 228_055)
+        XCTAssertEqual(geminiCtx.limit, 1_048_576)
+        XCTAssertEqual(geminiCtx.percent, 22)
+
+        let agyClaudeEntries: [[String: Any]] = [
+            ["type": "PLANNER_RESPONSE", "model": "claude-sonnet-4-5", "input_tokens": 10_000, "cache_read_tokens": 50_000],
+        ]
+        let claudeCtx = try XCTUnwrap(TranscriptParser.antigravityContextUsage(entries: agyClaudeEntries))
+        XCTAssertEqual(claudeCtx.limit, 200_000)
+        XCTAssertEqual(claudeCtx.percent, 30)
+
+        // Codex rollout 缺少 last_token_usage 时不得回退到跨轮累计的 total_token_usage。
+        let cumulativeOnlyLine = #"{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":258400,"total_token_usage":{"total_tokens":184000000}}}}"#
+        XCTAssertNil(CodexQuotaReader.parseRolloutLine(cumulativeOnlyLine, now: now)?.contextPercent)
+
+        // Antigravity statusline 按会话匹配上下文并忽略过期文件。
+        let tmpAgyDir = FileManager.default.temporaryDirectory.appendingPathComponent("agy-ctx-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpAgyDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpAgyDir) }
+        let freshFile = tmpAgyDir.appendingPathComponent("fresh.json")
+        let staleFile = tmpAgyDir.appendingPathComponent("stale.json")
+        try Data(#"{"conversation_id":"abc-123","context_window":{"used_percentage":18.4,"context_window_size":1048576}}"#.utf8).write(to: freshFile)
+        try Data(#"{"conversation_id":"old-999","context_window":{"used_percentage":2.0,"context_window_size":1048576}}"#.utf8).write(to: staleFile)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-3600)], ofItemAtPath: staleFile.path)
+        let agyContexts = AntigravityQuotaReader.readStatuslineContexts(dir: tmpAgyDir, maxAge: 1800, now: now)
+        XCTAssertEqual(agyContexts["agy-abc-123"]?.percent, 18)
+        XCTAssertNil(agyContexts["agy-old-999"])
     }
 
     // claude -p 会注入环境上下文：即使模型带出来了也要剥掉。

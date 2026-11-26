@@ -184,7 +184,12 @@ final class UsageProvider: ObservableObject {
             lastCodexRolloutScan = now
         }
         Task.detached(priority: .utility) {
-            let snapshot = Self.scan(directory)
+            var mergedSnapshot = Self.scan(directory)
+            let agyContexts = AntigravityQuotaReader.readStatuslineContexts()
+            for (sid, ctx) in agyContexts {
+                mergedSnapshot.contexts[sid] = ctx
+            }
+            let snapshot = mergedSnapshot
             let agy = AntigravityQuotaReader.readFromStatusline()
             let codex: AgentQuotaSnapshot? = shouldScanCodex ? CodexQuotaReader.readFromRollouts() : nil
             await MainActor.run { [weak self] in
@@ -223,13 +228,17 @@ final class UsageProvider: ObservableObject {
         case let (nil, d?):
             merged = d
         case let (p?, d?):
+            let passiveFresh = Date().timeIntervalSince(p.updatedAt) <= 30 * 60
             if d.hasRates && (!p.hasRates || d.updatedAt >= p.updatedAt) {
                 var combined = d
-                if combined.contextPercent == nil { combined.contextPercent = p.contextPercent }
-                if combined.modelName == nil { combined.modelName = p.modelName }
+                if passiveFresh {
+                    if combined.contextPercent == nil { combined.contextPercent = p.contextPercent }
+                    if combined.modelName == nil { combined.modelName = p.modelName }
+                }
                 merged = combined
             } else {
                 var combined = p
+                if !passiveFresh { combined.contextPercent = nil }
                 if combined.planName == nil { combined.planName = d.planName }
                 merged = combined
             }
@@ -257,14 +266,18 @@ final class UsageProvider: ObservableObject {
         case let (nil, o?):
             merged = o
         case let (p?, o?):
+            let passiveFresh = Date().timeIntervalSince(p.updatedAt) <= 30 * 60
             if o.hasRates && (!p.hasRates || o.updatedAt >= p.updatedAt) {
                 var combined = o
-                if combined.contextPercent == nil { combined.contextPercent = p.contextPercent }
-                if combined.modelName == nil { combined.modelName = p.modelName }
+                if passiveFresh {
+                    if combined.contextPercent == nil { combined.contextPercent = p.contextPercent }
+                    if combined.modelName == nil { combined.modelName = p.modelName }
+                }
                 if combined.planName == nil { combined.planName = p.planName }
                 merged = combined
             } else {
                 var combined = p
+                if !passiveFresh { combined.contextPercent = nil }
                 if combined.planName == nil { combined.planName = o.planName }
                 merged = combined
             }

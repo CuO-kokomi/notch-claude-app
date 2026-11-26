@@ -173,6 +173,115 @@ enum TranscriptParser {
         return (current, modelHints1M || watermark > 200_000)
     }
 
+    // MARK: - Antigravity transcript 上下文用量
+
+    // 解析 Antigravity `transcript.jsonl` / `transcript_full.jsonl` 中最近一条带 token 统计的
+    // `PLANNER_RESPONSE`（input_tokens + cache_read_tokens = 本轮实际上下文长度）。
+    // 模型窗口：Gemini 系列按 1M（1,048,576，与 agy statusline 的 context_window_size 一致），
+    // 其余模型若带 1m 或水位曾超 200k 按 1M，否则按 200k。
+    static func antigravityContextUsage(entries: [[String: Any]]) -> (used: Int, limit: Int, percent: Int)? {
+        var currentUsed: Int?
+        var currentModel: String?
+        var watermark = 0
+
+        for entry in entries.reversed() {
+            let input = intValue(entry["input_tokens"])
+            let cacheRead = intValue(entry["cache_read_tokens"])
+            let used = input + cacheRead
+            guard used > 0 else { continue }
+
+            if currentUsed == nil {
+                currentUsed = used
+                currentModel = entry["model"] as? String
+            }
+            watermark = max(watermark, used)
+        }
+
+        guard let currentUsed else { return nil }
+        let lowerModel = (currentModel ?? "").lowercased()
+        let limit: Int
+        if lowerModel.contains("gemini") {
+            limit = 1_048_576
+        } else if lowerModel.contains("1m") || watermark > 200_000 {
+            limit = 1_000_000
+        } else {
+            limit = 200_000
+        }
+        let percent = min(100, max(0, Int((Double(currentUsed) / Double(limit) * 100.0).rounded())))
+        return (currentUsed, limit, percent)
+    }
+
+    // Antigravity 的 `transcript_full.jsonl` 体积较大，同目录的紧凑版 `transcript.jsonl`
+    // 保留了完全相同的 token 字段且体积小 2–5 倍，优先读紧凑版尾部 64KB，缺失时回退原路径。
+    static func preferredAntigravityTranscriptPath(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path)
+        if url.lastPathComponent == "transcript_full.jsonl" {
+            let compact = url.deletingLastPathComponent().appendingPathComponent("transcript.jsonl").path
+            if FileManager.default.fileExists(atPath: compact) {
+                return compact
+            }
+        }
+        return path
+    }
+
+    static func antigravityContextPercent(path: String) -> Int? {
+        let preferred = preferredAntigravityTranscriptPath(path)
+        let preferredBytes = preferred == path ? tailBytes : 64 * 1024
+        if let hit = antigravityContextUsage(entries: tailEntries(path: preferred, maxBytes: preferredBytes)) {
+            return hit.percent
+        }
+        if preferred != path,
+           let fallback = antigravityContextUsage(entries: tailEntries(path: path, maxBytes: tailBytes)) {
+            return fallback.percent
+        }
+        return nil
+    }
+
+    // MARK: - 按文件 mtime 缓存的实时上下文读取
+
+    final class ContextCache {
+        private struct Entry {
+            var mtime: Date
+            var force1M: Bool
+            var percent: Int?
+        }
+
+        private var cache: [String: Entry] = [:]
+
+        func contextPercent(path: String, sessionId: String, agent: AIAgentKind, force1M: Bool) -> Int? {
+            let effectivePath = agent == .antigravity ? TranscriptParser.preferredAntigravityTranscriptPath(path) : path
+            let attrs = try? FileManager.default.attributesOfItem(atPath: effectivePath)
+            guard let mtime = attrs?[.modificationDate] as? Date else { return nil }
+
+            let key = "\(agent.rawValue)|\(sessionId)|\(effectivePath)"
+            if let hit = cache[key], hit.mtime == mtime, hit.force1M == force1M {
+                return hit.percent
+            }
+
+            let percent: Int?
+            switch agent {
+            case .antigravity:
+                percent = TranscriptParser.antigravityContextPercent(path: path)
+            case .claude:
+                let entries = TranscriptParser.tailEntries(path: path)
+                if let usage = TranscriptParser.contextUsage(entries: entries, sessionId: sessionId) {
+                    let limit = (usage.inferred1M || force1M) ? 1_000_000.0 : 200_000.0
+                    percent = min(100, max(0, Int((Double(usage.used) / limit * 100.0).rounded())))
+                } else {
+                    percent = nil
+                }
+            case .codex:
+                percent = nil
+            }
+
+            cache[key] = Entry(mtime: mtime, force1M: force1M, percent: percent)
+            if cache.count > 32 {
+                cache = [key: Entry(mtime: mtime, force1M: force1M, percent: percent)]
+            }
+            return percent
+        }
+    }
+
     // MARK: - 打断检测
 
     // 用户在思考/输出中途按 Esc：没有任何 hook 触发，transcript 末尾会多一条
