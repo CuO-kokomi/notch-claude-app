@@ -575,9 +575,17 @@ enum AntigravityQuotaReader {
     static let defaultDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".claude-code-notch/agy-statusline")
 
-    // 与 Antigravity 桌面客户端 / cockpit-tools 一致的公开 OAuth 客户端配置（仅用于本机只读刷新配额）。
-    private static let oauthClientID = ProcessInfo.processInfo.environment["ANTIGRAVITY_OAUTH_CLIENT_ID"] ?? ""
-    private static let oauthClientSecret = ProcessInfo.processInfo.environment["ANTIGRAVITY_OAUTH_CLIENT_SECRET"] ?? ""
+    // 可选本机环境变量配置 OAuth 客户端（不在源码中硬编码密钥）；未配置时直接复用桌面版维护的 access_token。
+    private static var oauthClientID: String? {
+        let value = ProcessInfo.processInfo.environment["ANTIGRAVITY_OAUTH_CLIENT_ID"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (value?.isEmpty == false) ? value : nil
+    }
+    private static var oauthClientSecret: String? {
+        let value = ProcessInfo.processInfo.environment["ANTIGRAVITY_OAUTH_CLIENT_SECRET"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (value?.isEmpty == false) ? value : nil
+    }
     private static let oauthTokenURL = "https://oauth2.googleapis.com/token"
     private static let oauthUserAgent = "vscode/1.X.X (Antigravity/4.3.0)"
     private static let cloudCodeDailyBaseURL = "https://daily-cloudcode-pa.googleapis.com"
@@ -604,7 +612,7 @@ enum AntigravityQuotaReader {
             case .keychainDenied: "未授权读取钥匙串凭据"
             case .oauthFailed(let msg): "Antigravity 登录刷新失败：\(msg)"
             case .httpError(let code):
-                code == 401 || code == 403 ? "Antigravity 登录已过期" : "Antigravity API HTTP \(code)"
+                code == 401 || code == 403 ? "请打开 Antigravity 桌面版刷新登录" : "Antigravity API HTTP \(code)"
             case .network(let msg): "网络错误：\(msg)"
             case .emptyQuota: "暂无可用的 Antigravity 配额数据"
             }
@@ -1156,6 +1164,9 @@ enum AntigravityQuotaReader {
         refreshToken: String,
         session: URLSession
     ) async -> Result<(accessToken: String, expiry: Date), DesktopError> {
+        guard let clientID = oauthClientID, let clientSecret = oauthClientSecret else {
+            return .failure(.oauthFailed("请先打开 Antigravity 桌面版刷新登录"))
+        }
         guard let url = URL(string: oauthTokenURL) else {
             return .failure(.oauthFailed("无效地址"))
         }
@@ -1166,8 +1177,8 @@ enum AntigravityQuotaReader {
 
         var components = URLComponents()
         components.queryItems = [
-            URLQueryItem(name: "client_id", value: oauthClientID),
-            URLQueryItem(name: "client_secret", value: oauthClientSecret),
+            URLQueryItem(name: "client_id", value: clientID),
+            URLQueryItem(name: "client_secret", value: clientSecret),
             URLQueryItem(name: "refresh_token", value: refreshToken),
             URLQueryItem(name: "grant_type", value: "refresh_token"),
         ]
